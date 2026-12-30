@@ -6,6 +6,8 @@ Reflows Korean, Japanese and Chinese PDFs for e-reader screens. It takes scans a
 
 There is no OCR and no font substitution. The original glyph images are cut out and set into new lines, so rare Han characters, Khitan and Tangut script keep their shapes.
 
+Inspired by [k2pdfopt](https://www.willus.com/k2pdfopt/). It does not use k2pdfopt's code.
+
 ![A skewed two-column scan reflowed onto two e-reader screens](docs/assets/demo.png)
 
 Left: source page. Right: two output screens. The text is Natsume Soseki's "I Am a Cat", rendered to look like a scan.
