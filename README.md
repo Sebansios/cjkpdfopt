@@ -1,6 +1,6 @@
 # cjkpdfopt
 
-한국어 | [English](README.en.md)
+한국어 | [English](README.en.md) | [日本語](README.ja.md) | [简体中文](README.zh.md)
 
 PDF의 본문을 전자책 단말기의 화면 크기에 맞춰 다시 배열하는 프로그램입니다.
 

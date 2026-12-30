@@ -1,6 +1,6 @@
 # cjkpdfopt
 
-[한국어](README.md) | English
+[한국어](README.md) | English | [日本語](README.ja.md) | [简体中文](README.zh.md)
 
 cjkpdfopt rearranges the body text of a PDF to fit the screen of an e-reader.
 
