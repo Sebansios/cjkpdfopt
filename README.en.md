@@ -16,7 +16,7 @@ Left: one page of the source. Right: two pages of the output. (Sample text: "I A
 - It converts both scanned PDFs, where each page is an image, and PDFs that contain their characters as text.
 - It does not use OCR. It moves the images of the characters, so no character is misrecognised and replaced by another, and Han characters missing from Unicode, Khitan script and Tangut script keep their original shapes.
 
-## Installation and use
+## Installation and usage
 
 Python 3.11 or later is required.
 
@@ -33,20 +33,20 @@ On the first run, it downloads a model that finds the body text, titles and figu
 
 ## Settings
 
-| What you want | Example | Default |
+| Setting | Example | Default |
 |---|---|---|
-| Convert only some pages | `--pages 10-40,55` | all pages |
-| Name the output file | `-o output.pdf` | `<input>.reflow.pdf` |
-| Match your e-reader's screen | `--screen 1264x1680 --ppi 300` | 1072x1448, 300 ppi (Kindle Paperwhite, 10th generation) |
+| Pages to convert | `--pages 10-40,55` | all pages |
+| Output file name | `-o output.pdf` | `<input>.reflow.pdf` |
+| E-reader screen | `--screen 1264x1680 --ppi 300` | 1072x1448, 300 ppi (Kindle Paperwhite, 10th generation) |
 | Text size | `--font-pt 12` | 10.5 |
 | Line spacing | `--leading 1.8` | 1.62 |
 | Margin (mm) | `--margin-mm 5` | 3.2 |
-| Turn vertical text into horizontal text | `--direction horizontal` | vertical text stays vertical |
+| Direction of vertical documents | `--direction horizontal` | kept vertical |
 | Number of pages processed at once | `--jobs 2` | 3 |
 
 If you run out of memory, lower `--jobs`. Each page being processed uses about 0.7 GB.
 
-## What changes in the output
+## Output
 
 - Documents with several columns become a single column.
 - Paragraphs split across pages are joined again.
@@ -58,7 +58,7 @@ If you run out of memory, lower `--jobs`. Each page being processed uses about 0
 
 When the conversion ends, it checks whether any part of the source's characters is missing from the output and tells you. It cannot detect body text that it mistook for a running head or a figure.
 
-## What does not work well
+## Limitations
 
 - Woodblock-printed books and their facsimiles are not supported.
 - You cannot search or copy text in the output PDF. It has no table of contents either.
@@ -68,7 +68,7 @@ When the conversion ends, it checks whether any part of the source's characters 
 - When vertical text is turned horizontal, Latin letters, kanbun reading marks and notes set as two small lines within one line may stay rotated by 90 degrees.
 - It has been tested only on macOS (Apple Silicon), not on Windows or Linux.
 
-## How accurate it is
+## Accuracy
 
 I converted 14 documents that had not been used in development up to that point, and checked the first 8 pages of each output by eye. Ten could be read without trouble. Four had places where characters were split or the layout was broken, but the content was still readable.
 
