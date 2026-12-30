@@ -54,30 +54,30 @@ def _ko():
 
 def main(argv=None):
     ko = _ko(); m = lambda k, e: k if ko else e
-    a = argparse.ArgumentParser(prog='cjkpdfopt', description=m('CJK PDF를 전자책 화면에 맞게 다시 조판한다', 'Reflow CJK PDFs for e-reader screens without OCR'))
+    a = argparse.ArgumentParser(prog='cjkpdfopt', description=m('스캔한 책이나 논문 PDF를 전자책 단말기에서 읽기 좋게 바꾼다', 'Reflow CJK PDFs for e-reader screens without OCR'))
     a.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     a.add_argument('input', help=m('원본 PDF', 'source PDF'))
     a.add_argument('-o', '--output', help=m('결과 PDF(기본: 원본이름.reflow.pdf)', 'output PDF (default: <input>.reflow.pdf)'))
-    a.add_argument('-l', '--lang', choices=['ko', 'ja', 'zh', 'en'], required=True, help=m('문서의 주된 언어', 'main language of the document'))
+    a.add_argument('-l', '--lang', choices=['ko', 'ja', 'zh', 'en'], required=True, help=m('문서의 언어(한국어 ko, 일본어 ja, 중국어 zh, 영어 en)', 'main language of the document'))
     a.add_argument('--pages', help=m('쪽 범위. 예: 10-40,55', 'page ranges, e.g. 10-40,55'))
-    a.add_argument('--screen', default='1072x1448', help=m('화면 화소 수(기본 %(default)s)', 'screen size in pixels (default %(default)s)'))
-    a.add_argument('--ppi', type=int, default=300, help=m('화면 해상도(기본 %(default)s)', 'screen density (default %(default)s)'))
+    a.add_argument('--screen', default='1072x1448', help=m('단말기 화면의 픽셀 수(기본 %(default)s)', 'screen size in pixels (default %(default)s)'))
+    a.add_argument('--ppi', type=int, default=300, help=m('단말기 화면의 ppi(기본 %(default)s)', 'screen density (default %(default)s)'))
     a.add_argument('--font-pt', type=float, default=10.5, help=m('본문 글자 크기(기본 %(default)s)', 'body text size (default %(default)s)'))
-    a.add_argument('--leading', type=float, default=1.62, help=m('행간 배수(기본 %(default)s)', 'line height multiple (default %(default)s)'))
-    a.add_argument('--margin-mm', type=float, default=3.2, help=m('여백(기본 %(default)s)', 'margin (default %(default)s)'))
-    a.add_argument('--direction', choices=['keep', 'horizontal'], default='keep', help=m('세로쓰기 문서: keep은 세로 그대로, horizontal은 가로쓰기로', 'vertical documents: keep them vertical, or turn them horizontal'))
-    a.add_argument('--jobs', type=int, default=3, help=m('동시에 읽을 쪽 수(기본 %(default)s)', 'pages read in parallel (default %(default)s)'))
+    a.add_argument('--leading', type=float, default=1.62, help=m('줄 간격(기본 %(default)s)', 'line height multiple (default %(default)s)'))
+    a.add_argument('--margin-mm', type=float, default=3.2, help=m('여백 mm(기본 %(default)s)', 'margin (default %(default)s)'))
+    a.add_argument('--direction', choices=['keep', 'horizontal'], default='keep', help=m('세로쓰기 문서를 그대로 둘지(keep) 가로쓰기로 바꿀지(horizontal)', 'vertical documents: keep them vertical, or turn them horizontal'))
+    a.add_argument('--jobs', type=int, default=3, help=m('동시에 처리할 쪽 수(기본 %(default)s)', 'pages read in parallel (default %(default)s)'))
     x = a.parse_args(argv); w, h = map(int, x.screen.lower().split('x'))
     if not os.path.isfile(x.input): a.error(m('파일이 없습니다: ', 'no such file: ') + x.input)
     o = x.output or x.input.rsplit('.', 1)[0] + '.reflow.pdf'
-    if os.path.exists(o) and os.path.samefile(o, x.input): a.error(m('결과가 원본을 덮어씁니다', 'the output would overwrite the input'))
+    if os.path.exists(o) and os.path.samefile(o, x.input): a.error(m('결과 파일이 원본과 같습니다. 다른 이름을 적어 주세요', 'the output would overwrite the input'))
     say = lambda s: print(s, file=sys.stderr, flush=True)
-    try: model.path(lambda n, z: say(m('영역 모형 내려받는 중', 'downloading the layout model') + f' {n >> 20}/{z >> 20}MB'))      # 작업자를 띄우기 전에 한 번만 받는다
-    except Exception as e: a.exit(1, m('영역 모형을 받지 못했습니다', 'could not fetch the layout model') + f': {e}\n{model.URL}\nCJKPDFOPT_MODEL\n')
+    try: model.path(lambda n, z: say(m('문서 분석 모델 내려받는 중', 'downloading the layout model') + f' {n >> 20}/{z >> 20}MB'))      # 작업자를 띄우기 전에 한 번만 받는다
+    except Exception as e: a.exit(1, m('문서 분석 모델을 내려받지 못했습니다', 'could not fetch the layout model') + f': {e}\n{model.URL}\nCJKPDFOPT_MODEL\n')
     dev = Device(w, h, x.ppi, x.font_pt, x.leading, x.margin_mm); t = time.time(); out = Writer(o, dev)
     def tick(k, n):
-        if k == n or k % 10 == 0: say(m(f'{k}/{n}쪽 읽음, {time.time() - t:.0f}초', f'read {k}/{n} pages, {time.time() - t:.0f}s'))
+        if k == n or k % 10 == 0: say(m(f'{k}/{n}쪽 분석함, {time.time() - t:.0f}초', f'read {k}/{n} pages, {time.time() - t:.0f}s'))
     works, info, _, st = convert(x.input, x.lang, dev, x.pages, jobs=x.jobs, sink=out, direction=x.direction, tick=tick)
     out.close(); s = time.time() - t
-    print(m(f'{len(works)}쪽 → {out.n}화면, {s:.1f}초, {o}', f'{len(works)} pages -> {out.n} screens, {s:.1f}s, {o}'))
-    print(m(f"잉크 검산: 글 {st['px_text']:,}화소 가운데 잃은 것 {st['px_lost']:,}화소", f"ink check: {st['px_lost']:,} of {st['px_text']:,} text pixels lost"))
+    print(m(f'원본 {len(works)}쪽을 {out.n}쪽으로 바꿨습니다({s:.0f}초). {o}', f'{len(works)} pages -> {out.n} screens, {s:.1f}s, {o}'))
+    print(m('빠진 글자 검사: 이상 없음' if not st['px_lost'] else f"빠진 글자 검사: 글자 부분 {st['px_text']:,}픽셀 가운데 {st['px_lost']:,}픽셀이 빠졌습니다", f"ink check: {st['px_lost']:,} of {st['px_text']:,} text pixels lost"))
