@@ -1,0 +1,30 @@
+[project]
+name = "cjkpdfopt"
+version = "0.1.0"
+description = "Reflow scanned and digital CJK PDFs for e-ink readers without OCR"
+requires-python = ">=3.11"
+readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+authors = [{ name = "Sebansios" }]
+dependencies = ["numpy", "opencv-python-headless", "pymupdf", "onnxruntime"]
+
+[project.optional-dependencies]
+dev = ["pytest", "scipy", "ocrmac; sys_platform == 'darwin'"]
+train = ["torch", "onnx", "pillow", "scikit-learn"]
+
+[project.scripts]
+cjkpdfopt = "cjkpdfopt.cli:main"
+
+[project.urls]
+Source = "https://github.com/Sebansios/cjkpdfopt"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cjkpdfopt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

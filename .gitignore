@@ -1,0 +1,10 @@
+.venv/
+models/
+corpus/
+out/
+__pycache__/
+.pytest_cache/
+*.egg-info/
+dist/
+*.reflow.pdf
+.DS_Store

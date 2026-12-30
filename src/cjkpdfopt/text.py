@@ -1,0 +1,337 @@
+"""글 덩어리를 줄과 글자 칸으로 나눈다.
+
+모든 좌표는 '글틀'에서 다룬다. 가로쓰기는 그대로이고 세로쓰기는 쪽을 반시계로 90도 돌린 것이라
+글은 늘 왼쪽에서 오른쪽, 줄은 위에서 아래로 간다. 루비는 두 경우 모두 줄 위쪽에 온다.
+글자를 인식하지 않는다. 필요한 것은 '여기서 줄을 바꿔도 되는가'뿐이다.
+"""
+from __future__ import annotations
+from dataclasses import dataclass, field
+import cv2, numpy as np
+from . import marks as M
+
+NO_START = set("、。，．,.!?！？:;：；)]}）］｝〕〉》」』】〙〗〟’”»ヽヾゝゞ々ー—…‥・·~〜～%％ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿ")
+CUT = .3                                                         # 글자 상자 경계에서 빈 골을 찾아볼 거리(em)
+NO_END = set("([{（［｛〔〈《「『【〘〖〝‘“«")
+def is_cjk(c):
+    o = ord(c)
+    return 0x2E80 <= o <= 0x9FFF or 0xAC00 <= o <= 0xD7FF or 0x1100 <= o <= 0x11FF or 0xF900 <= o <= 0xFAFF or 0x20000 <= o or 0xFF00 <= o <= 0xFFEF or 0xE000 <= o <= 0xF8FF or 0x3000 <= o <= 0x303F
+
+@dataclass
+class Cell:
+    x0: float; x1: float            # 잉크 범위
+    cut0: float; cut1: float        # 오려낼 범위. 이웃 칸과 빈틈없이 이어진다
+    gap: float = 0.0                # 앞 칸과의 원래 간격(em)
+    space: bool = False             # 앞에 낱말 사이 공백
+    brk: bool = True                # 앞에서 줄을 바꿔도 된다
+    text: str = ''
+    big: bool = False
+    box: tuple | None = None         # 두 줄에 걸친 큰 글자의 위아래(글틀 좌표)
+    kind: int = 0                   # marks의 부류
+
+@dataclass
+class Line:
+    y0: float; y1: float            # 루비를 포함한 띠
+    b0: float; b1: float            # 본문 글자 띠
+    x0: float; x1: float
+    em: float
+    cells: list = field(default_factory=list)
+    ref: tuple = (0.0, 0.0)         # 글자 중심선 y = a*x + b
+    latin: bool = False
+    end_space: bool | None = None
+
+def runs(v):
+    d = np.diff(np.concatenate([[0], v.astype(np.int8), [0]]))
+    return list(zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)))
+
+def direction_score(ink, em_hint=None):
+    """양수면 세로쓰기. 줄 사이 골이 글자 사이 골보다 깊고 넓다는 성질을 쓴다."""
+    h, w = ink.shape
+    def valley(p, n):
+        r = runs(p <= max(1, .004 * n))
+        inner = [b - a for a, b in r if a > 0 and b < len(p)]
+        return inner
+    a, b = valley(ink.sum(1), w), valley(ink.sum(0), h)
+    fa, fb = sum(a) / h, sum(b) / w
+    return fb - fa
+
+def find_lines(ink, em0=None, tol=(.6, 1.45)):
+    """글 덩어리 잉크(글틀)를 줄 띠로 나눈다."""
+    H, W = ink.shape
+    p = ink.sum(1).astype(np.float32)
+    if p.max() <= 0: return [], 0
+    thr = max(0.5, min(1.5, .002 * W))                           # 한 글자뿐인 마지막 줄의 가는 세로획도 이어져야 한다
+    R = [list(r) for r in runs(p > thr)]
+    if not R: return [], 0
+    hs = np.array([b - a for a, b in R], float)
+    wt = np.array([p[a:b].sum() for a, b in R])
+    o = np.argsort(hs); c = np.cumsum(wt[o]); em = float(hs[o][np.searchsorted(c, .5 * c[-1])])
+    if em0 and (em > tol[1] * em0 or em < tol[0] * em0): em = em0
+    # 붙은 줄을 골에서 가른다
+    out = []
+    for a, b in R:
+        st = [(a, b)]
+        while st:
+            a, b = st.pop()
+            if b - a > 1.65 * em:
+                n = max(2, round((b - a) / (1.5 * em)))
+                k = max(1, int(em / 12)); q = cv2.blur(p[a:b].reshape(-1, 1), (1, 2 * k + 1)).ravel()
+                lo, hi = int(.45 * em), int(b - a - .45 * em)
+                if hi > lo:
+                    c = lo + int(np.argmin(q[lo:hi]))
+                    if q[c] < .4 * np.percentile(q, 75):
+                        st += [(a, a + c), (a + c, b)]; continue
+            out.append([a, b])
+    out.sort()
+    # 얇은 띠(루비, 방점, 밑줄, 떨어진 획)를 본줄에 붙인다
+    main = [b - a >= .62 * em for a, b in out]
+    if not any(main): main = [True] * len(out)
+    bands = [dict(y0=a, y1=b, b0=a, b1=b) for (a, b), m in zip(out, main) if m]
+    for (a, b), m in zip(out, main):
+        if m: continue
+        below = min((q for q in bands if q['b0'] >= b - 1), key=lambda q: q['b0'], default=None)
+        above = max((q for q in bands if q['b1'] <= a + 1), key=lambda q: q['b1'], default=None)
+        gb = below['b0'] - b if below else 1e9; ga = a - above['b1'] if above else 1e9
+        if min(ga, gb) > (.22 if b - a > .38 * em else .55) * em:     # 소문자만 있는 로마자 줄은 낮아도 제 줄이다
+            bands.append(dict(y0=a, y1=b, b0=a, b1=b)); bands.sort(key=lambda q: q['b0']); continue
+        if gb <= ga: below['y0'] = min(below['y0'], a)
+        else: above['y1'] = max(above['y1'], b)
+    L = []
+    for i, q in enumerate(bands):
+        col = np.flatnonzero(ink[q['b0']:q['b1']].any(0))
+        if not len(col): continue
+        L.append(Line(q['y0'], q['y1'], q['b0'], q['b1'], float(col[0]), float(col[-1] + 1), em))
+    # 띠 바깥 희미한 잉크까지 이웃과 나눠 가진다
+    for i, l in enumerate(L):
+        l.y0 = 0 if i == 0 else (L[i - 1].y1 + l.y0) / 2 if L[i - 1].y1 < l.y0 else l.y0
+        if i: L[i - 1].y1 = l.y0
+    if L: L[-1].y1 = H
+    return L, em
+
+def tall_heads(L, ink, em):
+    """두 줄 높이의 표제자를 찾아 첫 줄 맨 앞의 큰 칸으로 만든다. 줄 번호 → (칸 목록, 지울 범위)."""
+    out = {}; skip = -1
+    for i in range(len(L) - 1):
+        a, b = L[i], L[i + 1]
+        if i <= skip or b.b0 - a.b1 > .9 * em: continue
+        y0, y1 = int(max(a.b0 - .4 * em, L[i - 1].b1 if i else 0)), int(min(b.b1 + .4 * em, L[i + 2].b0 if i + 2 < len(L) else ink.shape[0])); z = ink[y0:y1]; yb = (a.b1 + b.b0) / 2 - y0
+        col = z.any(0); R = []
+        for p, q in runs(col):
+            if R and p - R[-1][1] < .16 * em and q - R[-1][0] < 2.6 * em: R[-1][1] = q
+            else: R.append([p, q])
+        cells = []
+        for p, q in R:
+            rows = z[:, p:q].any(1); y = np.flatnonzero(rows); t, u = y[0], y[-1] + 1
+            gap = max((f - e for e, f in runs(~rows[int(max(0, yb - .3 * em)):int(yb + .3 * em)])), default=0)
+            k, off = (.12, .65) if cells else (.18, .6)          # 표제자 뒤 괄호 속 글자는 조금 치우쳐 앉는다
+            if t > yb - k * em or u < yb + k * em or gap > (.14 if cells or q - p < 1.1 * em else .25) * em or abs((t + u) / 2 - yb) > off * em: break
+            if (not cells and (u - t) / em < 1.35) or (q - p) / em > 4: break
+            cells.append(Cell(p, q, p - 1, q + 1, brk=False, box=(y0 + t - 1, y0 + u + 1)))
+        if not cells or sum(c.x1 - c.x0 for c in cells) > .5 * (max(a.x1, b.x1) - min(a.x0, b.x0)): continue
+        for p, q in zip(cells, cells[1:]): q.gap = (q.x0 - p.x1) / em
+        out[i] = (cells, (int(a.y0), int(b.y1), cells[-1].x1 + 1)); skip = i + 1
+    return out
+
+def true_em(line_em, L, ink):
+    """줄 띠가 기울거나 루비가 붙어 부풀었으면 글자 폭으로 크기를 다시 잰다."""
+    r = []; hh = []; tilt = []
+    for l in L:
+        pt = []
+        z = ink[int(l.b0):int(l.b1)]
+        for p, q in runs(z.any(0)):
+            r.append(q - p)
+            if .4 * line_em < q - p < 1.15 * line_em: y = np.flatnonzero(z[:, p:q].any(1)); hh.append(y[-1] + 1 - y[0]); pt.append(((p + q) / 2, (y[0] + y[-1]) / 2))
+        if len(pt) > 7: x, y = np.array(pt).T; tilt.append(abs(np.polyfit(x, y, 1)[0]) * (x[-1] - x[0]) / line_em)
+    r = np.array(r, float)
+    if len(r) < 8 or not tilt or np.median(tilt) < .12: return line_em
+    f = r[(r > .45 * line_em) & (r < 1.15 * line_em)]
+    if len(f) < 8 or f.sum() < .5 * r.sum(): return line_em
+    e = float(max(np.percentile(f, 60), np.percentile(hh, 60))) / .92
+    return e if e < .85 * line_em else line_em
+
+def _groups_dp(atoms, em, ww=.92, score=None, geo=1.0):
+    """획 묶음을 글자로 묶는다. 폭이 한 글자에 가깝고 안쪽 틈이 좁을수록 싸다."""
+    n = len(atoms); INF = 1e18
+    cand = {(i, j): 0.0 for j in range(1, n + 1) for i in range(j - 1, -1, -1) if j - i == 1 or (j - i < 9 and atoms[j - 1][1] - atoms[i][0] <= max(ww + .2, 1.16 * ww) * em)}
+    if score: cand = score(cand)
+    best = [0.0] + [INF] * n; prev = [0] * (n + 1)
+    for j in range(1, n + 1):
+        for i in range(j - 1, -1, -1):
+            if (i, j) not in cand: break
+            w = (atoms[j - 1][1] - atoms[i][0]) / em
+            if j - i > 1 and w > max(ww + .2, 1.16 * ww): break
+            g = max(((atoms[k + 1][0] - atoms[k][1]) / em for k in range(i, j - 1)), default=0)
+            c = (max(0, ww - w)) ** 2 + (2.2 * g) ** 2 * (j - i > 1) + .03
+            if j - i > 1 and g > .3 and not score: c += 1
+            if score: c = geo * c + cand[i, j]
+            if best[i] + c < best[j]: best[j], prev[j] = best[i] + c, i
+    r = []; j = n
+    while j: r.append((prev[j], j)); j = prev[j]
+    return r[::-1]
+
+def _split_wide(col, a, b, em):
+    """맞닿은 글자를 한 글자 폭 근처의 가장 얇은 곳에서 가른다."""
+    if b - a <= 1.3 * em: return [(a, b)]
+    n = max(2, int(round((b - a) / (.98 * em)))); st = (b - a) / n; cuts = [a]
+    for k in range(1, n):
+        c = a + k * st; lo = int(max(cuts[-1] + .4 * em, c - .22 * em)); hi = int(min(b - .4 * em, c + .22 * em))
+        if hi <= lo: continue
+        seg = col[lo:hi]; m = lo + int(np.argmin(seg + .02 * em * np.abs(np.arange(lo, hi) - c) / em))
+        if col[m] <= .22 * em: cuts.append(m)
+    return list(zip(cuts, cuts[1:] + [b]))
+
+def _ref(line, base, at):
+    """칸을 나누기 전에 쓰는 어림 중심선. 키 큰 획 묶음의 가운데다."""
+    v = []
+    for a, b in at:
+        r = np.flatnonzero(base[:, a:b].any(1))
+        if len(r) and .68 * line.em < r[-1] - r[0] < 1.15 * line.em: v.append(((a + b) / 2, (r[0] + r[-1] + 1) / 2))
+    if len(v) >= 8:                                            # 살짝 기운 줄
+        x, y = np.array(v).T; k = np.ones(len(x), bool)
+        for _ in range(3):
+            p, q = np.polyfit(x[k], y[k], 1); r = np.abs(y - p * x - q); k = r < max(.06 * line.em, 2 * np.median(r))
+            if k.sum() < 6: break
+        if abs(p) < .03: return lambda t: p * t + q
+    m = float(np.median([t[1] for t in v])) if len(v) > 2 else base.shape[0] / 2
+    return lambda x: m
+
+def segment(line: Line, ink, chars, lang, ww=.92, vertical=False):
+    """줄을 칸으로 나눈다. chars가 있으면(글꼴 PDF) 글자 상자를 믿고, 없으면 기하만 쓴다."""
+    em = line.em
+    base = ink[int(line.b0):int(line.b1)]
+    col = base.sum(0)
+    atoms = [(int(a), int(b)) for a, b in runs(col > 0)]
+    if not atoms: return
+    cells = []
+    if chars:
+        cs = sorted(chars, key=lambda c: (c[1] + c[3]) / 2)
+        cur = []; space = False
+        for c in cs:
+            if c[0].isspace() or c[0] in '\u200b\ufeff\xad':
+                space = space or c[0].isspace(); continue
+            if cur and c[1] < cur[-1][1] + .35 * (cur[-1][3] - cur[-1][1]):       # 겹친 글자(합성, 위첨자)
+                cur[-1][3] = max(cur[-1][3], c[3]); cur[-1][0] += c[0]; continue
+            cur.append([c[0], c[1], c[2], c[3], c[4], space]); space = False
+        line.end_space = space
+        bounds = []
+        for u, v in zip(cur, cur[1:]):
+            m = (u[3] + v[1]) / 2
+            lo, hi = int(max(0, min(m, u[3]) - CUT * em)), int(min(len(col), max(m, v[1]) + CUT * em) + 1)
+            if hi - lo < 1: bounds.append(m); continue
+            s = col[lo:hi]; s = s + .25 * np.abs(np.arange(lo, lo + len(s)) - m) * (s > 0); z = np.flatnonzero(s == s.min())
+            bounds.append(lo + float(z[np.argmin(np.abs(z + lo - m))]) + .5)
+        E = [0] + bounds + [len(col)]
+        for k, u in enumerate(cur):
+            a, b = int(E[k]), int(max(E[k + 1], E[k] + 1)); nz = np.flatnonzero(col[a:b])
+            if not len(nz):
+                if cells: cells[-1].cut1 = E[k + 1]
+                continue
+            c = Cell(a + nz[0], a + nz[-1] + 1, E[k], E[k + 1], text=u[0], space=u[5]); cells.append(c)
+        for i, c in enumerate(cells):
+            if i == 0: c.brk = False; c.cut0 = 0; continue
+            p = cells[i - 1]; c.cut0 = p.cut1
+            a, b = p.text[-1:], c.text[:1]
+            wordy = (not is_cjk(a) and not is_cjk(b))
+            hang = lang == 'ko' and 0xAC00 <= ord(b) <= 0xD7A3 and 0xAC00 <= ord(a) <= 0xD7A3
+            c.brk = c.space or not (b in NO_START or a in NO_END or wordy)
+            c.soft = hang and not c.space
+    else:
+        at = [s for a, b in atoms for s in _split_wide(col, a, b, em)]
+        rf = _ref(line, base, at)
+        def score(cand):
+            K = list(cand); X = [M.feature(base, rf(( at[i][0] + at[j - 1][1]) / 2), em, at[i][0], at[j - 1][1], (at[i][0] - at[i - 1][1]) / em if i else .3, (at[j][0] - at[j - 1][1]) / em if j < len(at) else .3) for i, j in K]
+            P = M.predict(X, vertical); return {k: (.12 if vertical else .08) * (j - i) * float(-np.log(max(1e-4, 1 - p[M.BAD]))) for k, p in zip(K, P) for i, j in [k]}
+        for i, j in _groups_dp(at, em, ww, score, .35 if vertical else 1.0): cells.append(Cell(at[i][0], at[j - 1][1], 0, 0))
+        for i, c in enumerate(cells):
+            c.cut0 = 0 if i == 0 else (cells[i - 1].x1 + c.x0) / 2
+            if i: cells[i - 1].cut1 = c.cut0
+        cells[-1].cut1 = len(col)
+    if not cells: return
+    cells[-1].cut1 = len(col)
+    geo = []
+    for i, c in enumerate(cells):
+        c.gap = 0 if i == 0 else max(0.0, (c.x0 - cells[i - 1].x1) / em)
+        rows = np.flatnonzero(base[:, int(c.x0):int(np.ceil(c.x1))].any(1))
+        t, b = (rows[0], rows[-1] + 1) if len(rows) else (0, 0)
+        w, h = (c.x1 - c.x0) / em, (b - t) / em
+        c.big = h > .68 and .55 < w < 1.2
+        geo.append((w, h, t / em, b / em))
+    line.cells = cells
+    # 중심선
+    pts = [((c.x0 + c.x1) / 2, line.b0 + (g[2] + g[3]) / 2 * em) for c, g in zip(cells, geo) if c.big]
+    if len(pts) >= 6:
+        x, y = np.array(pts).T; k = np.ones(len(x), bool)
+        for _ in range(3):
+            a, b = np.polyfit(x[k], y[k], 1); r = np.abs(y - a * x - b); k = r < max(.05 * em, 2 * np.median(r))
+            if k.sum() < 5: break
+        line.ref = (float(a), float(b)) if abs(a) < .03 else (0.0, float(np.median(y)))
+    elif pts: line.ref = (0.0, float(np.median([p[1] for p in pts])))
+    else: line.ref = (0.0, (line.b0 + line.b1) / 2)
+    if chars:
+        line.latin = sum(not is_cjk(c.text[:1] or ' ') for c in cells) > .7 * len(cells)
+        for c in cells: c.kind = M.klass(c.text[:1])
+        return
+    classify(line, base, geo, vertical)
+    # 글자를 모르는 채로 줄바꿈 금지 자리를 짚는다
+    for i, c in enumerate(cells):
+        if i == 0: c.brk = False; continue
+        w, h, t, b = geo[i]; pw, ph, _, _ = geo[i - 1]
+        after = cells[i + 1].gap if i + 1 < len(cells) else .5
+        pb = cells[i - 1].gap if i > 1 else .5
+        nostart = (w < .5 and h < .5 and not (b < .62 and c.gap > after + .12)) or (w < .42 and h > .7 and after > c.gap + .15) or (h < .62 and b < .68 and w < .6 and c.gap < .15)
+        nostart |= .3 < w < .56 and h > .7 and after > c.gap + .3
+        noend = (pw < .5 and ph > .7 and pb > c.gap + .15) or (pw < .5 and ph < .5 and pb > c.gap + .15)
+        if w < .6 and pw < .6 and c.gap < .17 and .5 < h < .9 and .5 < ph < .9 and not c.big and not cells[i - 1].big: noend = True   # 숫자 묶음
+        q = cells[i - 1]
+        if c.sure: nostart = c.kind in (M.CLOSE, M.STOP, M.DOT, M.SMALL, M.BAR)
+        if q.sure and c.sure: noend = q.kind == M.OPEN or (q.kind == c.kind == M.LATIN and c.gap < (.36 if min(w, pw) < .3 else .24)) or (M.LATIN in (q.kind, c.kind) and w < .7 and pw < .7 and c.gap < .17)
+        elif q.sure and q.kind == M.OPEN: noend = True
+        if not c.sure and c.pn > .5: nostart = True
+        if not q.sure and q.po > .45: noend = True
+        if lang == 'ko' and c.x0 - q.x1 < 1: noend = True              # 맞붙은 획에서 가른 자리는 글자 경계라고 믿지 않는다
+        if c.gap < .05 and min(w, pw) < .72 and M.LATIN in (q.kind, c.kind): noend = True
+        nostart |= w < .32 and h < .36 and b > .4 and c.kind != M.LATIN
+        if lang in ('zh', 'ja') and not vertical and not nostart: nostart = _stop_first(base, c, line)
+        c.brk = not (nostart or noend)
+
+def _stop_first(base, c, line):
+    """마침표·쉼표와 따옴표가 한 칸에 붙어 있어도(。” ,“) 맨 앞 조각이 낮고 작으면 줄 처음에 두지 않는다."""
+    f = base[:, int(c.x0):int(np.ceil(c.x1))]; e = line.em; col = f.any(0); z = np.flatnonzero(~col)
+    if not len(col) or not len(z) or not .05 * e < z[0] < .32 * e: return False
+    r = np.flatnonzero(f[:, :z[0]].any(1))
+    return bool(len(r)) and r[-1] - r[0] < .34 * e and (r[0] + r[-1]) / 2 > line.ref[0] * c.x0 + line.ref[1] - line.b0 + .2 * e
+
+def classify(line, base, geo, vertical):
+    """칸의 부류를 매기고 이웃을 보아 다듬는다."""
+    cs, em = line.cells, line.em; a, b = line.ref
+    X = [M.feature(base, a * (c.x0 + c.x1) / 2 + b - line.b0, em, c.x0, c.x1, c.gap if i else .3, cs[i + 1].gap if i + 1 < len(cs) else .3) for i, c in enumerate(cs)]
+    P = M.predict(X, vertical); P[:, M.BAD] = 0; P /= P.sum(1, keepdims=True) + 1e-9; K = P.argmax(1)
+    for i, c in enumerate(cs):
+        w, h, t, bt = geo[i]; mid = (t + bt) / 2 - (a * (c.x0 + c.x1) / 2 + b - line.b0) / em
+        L = i > 0 and K[i - 1] == M.LATIN and c.gap < .2; R = i + 1 < len(cs) and K[i + 1] == M.LATIN and cs[i + 1].gap < .2
+        if not vertical and w < .3 and .5 < h < .85 and K[i] != M.LATIN and K[i] not in (M.OPEN, M.CLOSE):           # 숫자 1
+            if (i > 0 and K[i - 1] == M.LATIN and c.gap < .36) or (i + 1 < len(cs) and K[i + 1] == M.LATIN and cs[i + 1].gap < .36): K[i] = M.LATIN; P[i, M.LATIN] = .9
+        if K[i] == M.STOP and max(w, h) > .75: K[i] = M.OTHER
+        if K[i] == M.SMALL and max(w, h) > .82: K[i] = M.OTHER
+        if w < .6 and K[i] != M.LATIN and ((L and R) or ((L or R) and P[i, M.LATIN] > .05)): K[i] = M.LATIN; P[i, M.LATIN] = .9
+        elif vertical and K[i] == M.STOP and L and mid > 0: K[i] = M.LATIN
+        elif K[i] == M.LATIN and not L and not R and ((vertical and w > .3) or (P[i, M.LATIN] < .9 and w > .5)): K[i] = M.OTHER
+        if vertical and w < .2 and h > .74 and abs(mid) < .1 and K[i] in (M.LATIN, M.BAR, M.OPEN, M.CLOSE) and not (L and R): K[i] = M.OTHER      # 一
+        if vertical and K[i] == M.OTHER and max(w, h) < .42 and mid < -.12: K[i] = M.STOP
+        c.kind = int(K[i]); c.sure = bool(P[i, K[i]] > .6); c.pn = float(P[i, [M.CLOSE, M.STOP, M.DOT, M.SMALL, M.BAR]].sum()); c.po = float(P[i, M.OPEN])
+
+def mark_latin(line: Line, ink, thr):
+    """낱말 사이가 뜬 구간 안에서 좁은 획 묶음만 이어지면 로마자로 보고 안 가른다."""
+    cs = line.cells; em = line.em
+    if not cs: return
+    base = ink[int(line.b0):int(line.b1)]; col = base.any(0)
+    seg = [0] + [i for i, c in enumerate(cs) if i and c.gap > thr] + [len(cs)]
+    lat = 0
+    for a, b in zip(seg, seg[1:]):
+        x0, x1 = int(cs[a].x0), int(cs[b - 1].x1)
+        r = runs(col[x0:x1]); w = np.array([q - p for p, q in r]) / em
+        if len(r) >= 3 and (w[w > .68].sum() < .25 * w.sum()) and (x1 - x0) / em < 9:
+            for c in cs[a + 1:b]: c.brk = False
+            if a: cs[a].space = True
+            if b < len(cs): cs[b].space = True
+            lat += b - a
+    line.latin = lat > .8 * len(cs)
