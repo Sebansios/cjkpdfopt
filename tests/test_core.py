@@ -91,3 +91,45 @@ def test_model_path_prefers_the_environment(tmp_path, monkeypatch):
     f = tmp_path / 'm.onnx'; f.write_bytes(b'x'); monkeypatch.setenv('CJKPDFOPT_MODEL', str(f)); assert model.path() == f
     monkeypatch.setenv('CJKPDFOPT_MODEL', str(tmp_path / 'none'))
     with pytest.raises(FileNotFoundError): model.path()
+
+def _rows(o): return sorted({round(c) for g, x, c, n in o.placed})
+
+def _doc(tmp_path, head=True):
+    """제목, 빈 줄, 본문, 각주, 장 이름, 쪽 번호가 있는 두 쪽"""
+    d = pymupdf.open()
+    for k in (0, 1):
+        p = d.new_page(width=420, height=595)
+        if head: p.insert_text((50, 40), '猫の歴史', fontname='japan', fontsize=9); p.insert_text((360, 40), str(24 + k), fontname='japan', fontsize=9)
+        for n, para in enumerate((JA[:-1] * 3, JA[:-1] * 2)):
+            y = 90 if n == 0 else 250
+            for i in range(0, len(para), 28): p.insert_text((50 if i else 61, y + i // 28 * 18), para[i:i + 28], fontname='japan', fontsize=11)
+        p.draw_line((50, 500), (150, 500))
+        for i in range(3): p.insert_text((50, 515 + i * 13), ('(1) ' if i == 0 else '    ') + '脚注の文章は本文より小さい字で組むので区別ができる。' , fontname='japan', fontsize=8)
+    f = tmp_path / 'd.pdf'; d.save(f); return str(f)
+
+def test_source_gap_between_paragraphs_is_kept(tmp_path):
+    works, info, out, st = cli.convert(_doc(tmp_path, head=False), 'ja', pages='1')
+    r = np.diff(_rows(out[0])); assert max(r) > 1.6 * np.median(r)             # 원본에서 벌어진 두 문단은 결과에서도 벌어진다
+
+def test_footnotes_page_numbers_and_running_heads(tmp_path):
+    f = _doc(tmp_path); R = {}
+    for k in build.NOTES: R[k] = cli.convert(f, 'ja', footnotes=k)
+    roles = [b.role for w in cli.convert(f, 'ja')[0] for b in w.blocks]
+    if 'note' not in roles or 'drop' not in roles: pytest.skip('영역 모형이 각주나 장 이름을 가려내지 못함')
+    n = {k: sum(len(o.placed) for o in v[2]) for k, v in R.items()}
+    assert n['after'] == n['bottom'] == n['end'] > n['remove']                     # 옮겨도 글자는 그대로이고, 빼면 줄어든다
+    assert all(v[3]['px_lost'] == 0 for v in R.values())
+    a = cli.convert(f, 'ja')[2]; b = cli.convert(f, 'ja', page_numbers='keep', running_heads='keep')[2]; h = int(1.2 * 43)
+    assert a[0].img.shape == b[0].img.shape and all((o.img[:h] < 128).any() for o in b)
+    left, right = b[0].img[:h, :536], b[0].img[:h, 536:]; only = cli.convert(f, 'ja', page_numbers='keep')[2][0].img[:h]
+    assert (left < 128).any() and (right < 128).any() and not (only[:, :536] < 128).any() and (only[:, 536:] < 128).any()
+
+def test_unknown_option_is_refused(tmp_path):
+    with pytest.raises(ValueError): cli.convert(_doc(tmp_path), 'ja', pages='1', footnotes='somewhere')
+
+
+def test_scan_smudges_are_not_kept_as_running_heads():
+    rng = np.random.default_rng(1); smudge = np.full((46, 97), 255, np.uint8)
+    for _ in range(25): y, x = rng.integers(2, 42), rng.integers(2, 92); smudge[y:y + 2, x:x + 2] = 0
+    number = np.full((46, 97), 255, np.uint8); number[8:38, 20:26] = 0; number[8:38, 45:51] = 0
+    assert build._smudge(smudge, 40) and not build._smudge(number, 40)

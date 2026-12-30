@@ -20,7 +20,7 @@ def parse_pages(s, n):
         a, _, b = t.partition('-'); r += range(int(a) - 1, min(n, int(b or a)))
     return [i for i in r if 0 <= i < n]
 
-def convert(path, lang, dev=None, pages=None, raster=False, jobs=1, sink=None, direction='keep', tick=None):
+def convert(path, lang, dev=None, pages=None, raster=False, jobs=1, sink=None, direction='keep', tick=None, **opts):
     dev = dev or Device(); n = len(pymupdf.open(path)); idx = parse_pages(pages, n); A = [(path, i, raster) for i in idx]
     works = []
     def take(it):
@@ -30,7 +30,7 @@ def convert(path, lang, dev=None, pages=None, raster=False, jobs=1, sink=None, d
     if jobs > 1:
         with ProcessPoolExecutor(jobs) as ex: take(ex.map(_one, A))
     else: take(map(_one, A))
-    info = build.analyze(works, lang); out, st = build.compose(works, info, dev, lang, sink, direction)
+    info = build.analyze(works, lang); out, st = build.compose(works, info, dev, lang, sink, direction, **opts)
     return works, info, out, st
 
 class Writer:
@@ -66,6 +66,9 @@ def main(argv=None):
     a.add_argument('--leading', type=float, default=1.62, help=m('줄 간격(기본 %(default)s)', 'line spacing (default %(default)s)'))
     a.add_argument('--margin-mm', type=float, default=3.2, help=m('여백 mm(기본 %(default)s)', 'margin in mm (default %(default)s)'))
     a.add_argument('--direction', choices=['keep', 'horizontal'], default='keep', help=m('세로쓰기 문서를 그대로 둘지(keep) 가로쓰기로 바꿀지(horizontal)', 'keep vertical text vertical (keep) or turn it horizontal (horizontal)'))
+    a.add_argument('--footnotes', choices=build.NOTES, default='after', help=m('각주 위치: 문단 뒤(after), 화면 아래(bottom), 문서 끝(end), 빼기(remove). 기본 after', 'footnotes: after the paragraph, at the bottom of the screen, at the end of the document, or removed (default after)'))
+    a.add_argument('--page-numbers', choices=build.KEEP, default='remove', help=m('원본의 쪽 번호: 빼기(remove), 화면마다 표시(keep). 기본 remove', 'original page numbers: remove them, or keep them on every screen (default remove)'))
+    a.add_argument('--running-heads', choices=build.KEEP, default='remove', help=m('쪽 위아래의 책 이름이나 장 이름: 빼기(remove), 화면마다 표시(keep). 기본 remove', 'running heads and feet: remove them, or keep them on every screen (default remove)'))
     a.add_argument('--jobs', type=int, default=3, help=m('동시에 처리할 쪽 수(기본 %(default)s)', 'number of pages processed at once (default %(default)s)'))
     x = a.parse_args(argv); w, h = map(int, x.screen.lower().split('x'))
     if not os.path.isfile(x.input): a.error(m('파일이 없습니다: ', 'no such file: ') + x.input)
@@ -77,7 +80,7 @@ def main(argv=None):
     dev = Device(w, h, x.ppi, x.font_pt, x.leading, x.margin_mm); t = time.time(); out = Writer(o, dev)
     def tick(k, n):
         if k == n or k % 10 == 0: say(m(f'{k}/{n}쪽 분석함, {time.time() - t:.0f}초', f'analyzed {k}/{n} pages, {time.time() - t:.0f}s'))
-    works, info, _, st = convert(x.input, x.lang, dev, x.pages, jobs=x.jobs, sink=out, direction=x.direction, tick=tick)
+    works, info, _, st = convert(x.input, x.lang, dev, x.pages, jobs=x.jobs, sink=out, direction=x.direction, tick=tick, footnotes=x.footnotes, page_numbers=x.page_numbers, running_heads=x.running_heads)
     out.close(); s = time.time() - t
     print(m(f'원본 {len(works)}쪽을 {out.n}쪽으로 바꿨습니다({s:.0f}초). {o}', f'pages: {len(works)} -> {out.n} ({s:.0f}s), {o}'))
     print(m('빠진 글자 검사: 이상 없음' if not st['px_lost'] else f"빠진 글자 검사: 글자 부분 {st['px_text']:,}픽셀 가운데 {st['px_lost']:,}픽셀이 빠졌습니다", 'missing character check: none missing' if not st['px_lost'] else f"missing character check: {st['px_lost']:,} of {st['px_text']:,} character pixels are missing"))

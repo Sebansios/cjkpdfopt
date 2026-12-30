@@ -136,7 +136,7 @@ def _pack(page, b, i, lab, st, own, em):
     H, W = page.gray.shape; ids = np.flatnonzero(own == i); pad = 2 if b.role == 'atomic' else .2 * em
     x0, y0, x1, y1 = b.box; x0, y0, x1, y1 = x0 - pad, y0 - pad, x1 + pad + 1, y1 + pad + 1
     b.n = len(ids); b.ink_z = b.gray_z = None
-    if b.role == 'drop': return
+    if b.role == 'drop' and b.label.endswith('_image'): return
     if len(ids):
         s = st[ids]; x0, y0, x1, y1 = min(x0, s[:, 0].min()), min(y0, s[:, 1].min()), max(x1, (s[:, 0] + s[:, 2]).max()), max(y1, (s[:, 1] + s[:, 3]).max())
     X0, Y0, X1, Y1 = b.crop = max(0, int(x0)), max(0, int(y0)), min(W, int(x1)), min(H, int(y1))
@@ -446,8 +446,18 @@ def turn_gap(p, c):
     extra = c.gap - max(.28, (.62 if p.kind in (M.CLOSE, M.STOP) else 0) + (.55 if c.kind == M.OPEN else 0))
     return g + min(extra, 1.2) if extra > .3 else g
 
-def compose(works, info, dev: Device, lang, sink=None, direction='keep'):
-    flat = direction == 'horizontal'; v = info['vertical'] and not flat; comp = Composer(dev, sink); em = dev.em
+NOTES = ('after', 'bottom', 'end', 'remove'); KEEP = ('remove', 'keep')
+
+def compose(works, info, dev: Device, lang, sink=None, direction='keep', footnotes='after', page_numbers='remove', running_heads='remove'):
+    """footnotes: after 문단 뒤, bottom 화면 아래, end 문서 끝, remove 빼기. page_numbers, running_heads: keep이면 원본에서 있던 가장자리에 화면마다 붙인다."""
+    for x, ok in ((direction, ('keep', 'horizontal')), (footnotes, NOTES), (page_numbers, KEEP), (running_heads, KEEP)):
+        if x not in ok: raise ValueError(f'{x!r} not in {ok}')
+    if footnotes == 'remove':
+        for w in works:
+            for b in w.blocks: b.role = 'drop' if b.role == 'note' else b.role
+    flat = direction == 'horizontal'; v = info['vertical'] and not flat; em = dev.em
+    comp = Composer(dev, sink, *_edges(works, dev, page_numbers == 'keep', running_heads == 'keep')); ends = []
+    lead = _leading(works); pitch = em * dev.leading
     openp = None; pend = []; joined = 0; stats = Counter()
     words = set()
     for w in works:
@@ -458,6 +468,11 @@ def compose(works, info, dev: Device, lang, sink=None, direction='keep'):
     centred = lang == 'zh' and flat and _centred(works)
     def flush():
         nonlocal openp, pend
+        if footnotes == 'bottom':                            # 각주 번호는 이미 지나온 글에 있으므로 이어지는 문단보다 먼저 자리를 잡는다
+            if comp.cur is None or openp: comp.orient(openp['v'] if openp else v)
+            for k in pend:
+                if k[0] in ('note', 'n2') and k[2] == comp.v: comp.note(k[1])
+            pend = [k for k in pend if k[0] not in ('note', 'n2') or k[2] != comp.v]
         if openp: comp.orient(openp['v']); comp.para(openp['p'])
         openp = None
         for k in pend:
@@ -468,11 +483,16 @@ def compose(works, info, dev: Device, lang, sink=None, direction='keep'):
                 comp.orient(k[2]); 
                 if k[0] == 'note' : comp.rule()
                 comp.para(k[1])
+        if any(k[0] in ('note', 'n2') for k in pend) and comp.cur is not None and not comp.fresh: comp.y += .6 * em      # 각주와 다음 본문을 떼어 놓는다
         pend = []
     for w in works:
         cols, R = _columns(w, w.vertical); pv = w.vertical and not flat
         first_note = True
-        for i, b in enumerate(w.blocks):
+        seq = list(range(len(w.blocks))); body = [i for i in seq if w.blocks[i].role == 'body']
+        if footnotes == 'bottom' and body:                   # 각주 번호는 그 쪽의 글 안에 있으므로, 쪽의 마지막 덩어리를 놓기 전에 각주 자리를 잡는다
+            nt = [i for i in seq if w.blocks[i].role == 'note']; seq = [i for i in seq if i not in nt]; k = seq.index(body[-1]); seq[k:k] = nt
+        for i in seq:
+            b = w.blocks[i]
             if b.role == 'drop': stats['drop'] += 1; continue
             turn = flat and b.vertical; bv = b.vertical and not flat
             other = b.role != 'atomic' and bv != pv and len(b.lines) <= 4
@@ -482,6 +502,7 @@ def compose(works, info, dev: Device, lang, sink=None, direction='keep'):
                 if img.size == 0: continue
                 if not b.lines and b.role != 'atomic' and (img < 200).sum() < .05 * w.body ** 2: b.role = 'drop'; stats['drop'] += 1; continue      # 빈 쪽의 얼룩
                 p = Pic(img, em / w.body * 1.08, src=(w.index, b.crop), turn=b.label in ('table', 'chart', 'algorithm'))
+                p.before = _before(w, R, i, None, lead, pitch, em) or 0.0
                 if openp: pend.append(('pic', p))
                 else: comp.orient(comp.v if comp.v is not None and comp.cur is not None else pv); comp.pic(p)
                 stats['pic'] += 1; continue
@@ -510,7 +531,7 @@ def compose(works, info, dev: Device, lang, sink=None, direction='keep'):
                 if c and ((c.text[:1] in T.NO_END and c.text) or (not c.text and c.x1 - c.x0 < .45 * e and len(l.cells) > 1 and l.cells[1].gap < .2)) and c.text[:1] not in '([': x0s[q] -= .45 * e
             base = float(np.median(x0s[1:])) if len(x0s) > 2 else float(x0s.min()) if len(x0s) > 1 else bl
             if len(x0s) == 2 and x0s[1] - x0s[0] > .6 * e and full(b.lines[0]): base = float(x0s[1])      # 두 줄짜리 내어쓰기
-            paras = []; cur = []
+            paras = []; cur = []; own = float(np.median([_step(b, k) for k in range(1, len(b.lines))])) if len(b.lines) > 3 else 0.0
             for k, l in enumerate(b.lines):
                 new = k == 0
                 if k:
@@ -519,6 +540,7 @@ def compose(works, info, dev: Device, lang, sink=None, direction='keep'):
                     elif ind > .65 * e and x0s[k - 1] - base < .65 * e: new = True
                     elif ind < -.6 * e: new = True                       # 내어쓰기
                     elif not full(p) : new = True
+                    elif len(b.lines) > 3 and min(p.x1 - p.x0, l.x1 - l.x0) > 3 * e and _step(b, k) - max(own, lead(w, b) * e) > .5 * lead(w, b) * e: new = True      # 빈 줄로 나눈 문단
                     elif k == 1 and x0s[0] - x0s[1] > .65 * e and br - p.x1 > e: new = True
                 if new and cur: paras.append(cur); cur = []
                 cur.append(l)
@@ -580,17 +602,24 @@ def compose(works, info, dev: Device, lang, sink=None, direction='keep'):
                         gl.append(Glyph(im[t0:t1, u0:u1], float(xs[-1] - xs[0] + 1), float(xs[0] - u0), float(cy - t0), float(t1 - cy), gap * tem, sp, br_, so,
                                         (w.index, i, l, c), c.text))
                 if not gl: continue
-                P = Para(gl, tem, align, first, left, role=b.role); P.last_full = full(ls[-1]) and align != 'center'; P.b = b
+                al = align
+                if align == 'center' and b.role == 'body' and len(ls) == 1 and sum(g.adv + g.gap for g in gl) > (dev.h if bv else dev.w) - 2 * dev.margin:       # 화면에서 두 줄이 되면 가운데 글로 두지 않는다
+                    al = 'justify'; left = min(2.0, (ls[0].x0 - cl) / e) * tem
+                P = Para(gl, tem, al, first, left, role=b.role); P.last_full = full(ls[-1]) and align != 'center'; P.b = b
                 ls = [l for l in ls if l.cells]; P.tail = ls[-1].cells[-1].kind
-                P.before = (.75 if b.role == 'title' else .55 if b.role in ('caption', 'note') else 0) * em
+                if k == 0: gap = _before(w, R, i, ls[0], lead, pitch, em)
+                else: q = next(n for n, l in enumerate(b.lines) if l is ls[0]); gap = 0.0 if ls[0].x1 - ls[0].x0 < e else _scaled(_step(b, q) - max(own, lead(w, b) * e), lead(w, b) * e, pitch)
+                P.before = (.75 if b.role == 'title' else .55 if b.role in ('caption', 'note') else 0) * em if gap is None else gap
+                if b.role == 'note' and first_note: P.before = 0       # 첫 각주 앞은 선이 띄운다
                 if b.role == 'note':
+                    if footnotes == 'end': ends.append((P, bv)); stats['para'] += 1; continue
                     pend.append(('note' if first_note else 'n2', P, bv)); first_note = False
                     if not openp: flush()
                     continue
                 if b.role == 'caption' and openp: pend.append(('cap', P, bv)); continue
                 edge = (R[i][4] + ls[-1].x1, 4.5 * e if ragged or lang == 'en' else 1.6 * e)
                 if b.role == 'body':
-                    if k == 0 and openp and not (near(openp['b'], b, w) and R[i][2] - openp['edge'][0] > openp['edge'][1]) and openp['p'].last_full and (openp['ind'] or not near(openp['b'], b, w)) and openp['v'] == bv and openp['p'].role == 'body' and first <= .3 * tem and abs(tem - openp['p'].em) < 1 and align != 'center' and abs(left - openp['p'].left) < .8 * tem:
+                    if k == 0 and openp and not (near(openp['b'], b, w) and R[i][2] - openp['edge'][0] > openp['edge'][1]) and not (near(openp['b'], b, w) and gap and gap > .4 * pitch) and openp['p'].last_full and (openp['ind'] or not near(openp['b'], b, w)) and openp['v'] == bv and openp['p'].role == 'body' and first <= .3 * tem and abs(tem - openp['p'].em) < 1 and align != 'center' and abs(left - openp['p'].left) < .8 * tem:
                         pp = openp['p']; g0 = gl[0]; pt = pp.glyphs[-1].text[-1:]
                         g0.gap = (.28 if lang in ('ko', 'en') else .07) * tem; g0.space = lang in ('ko', 'en'); g0.brk = not (g0.text and g0.text[0] in T.NO_START); g0.soft = False
                         if turn: g0.gap = turn_gap(T.Cell(0, 0, 0, 0, kind=pp.tail), T.Cell(0, 0, 0, 0, kind=ls[0].cells[0].kind)) * tem
@@ -603,9 +632,118 @@ def compose(works, info, dev: Device, lang, sink=None, direction='keep'):
                 else:
                     flush(); comp.orient(bv); comp.para(P)
                 stats['para'] += 1
-    flush(); comp.flush(); stats['joined'] = joined
+    flush()
+    if ends:
+        comp.drain(); comp.flush()
+        for p, bv in ends: comp.orient(bv); comp.para(p)
+    comp.drain(); comp.flush(); stats['joined'] = joined
     stats.update(audit(works))
     return comp.pages, stats
+
+def _y(b, l): return l.ref[0] * (l.x0 + l.x1) / 2 + l.ref[1]
+def _step(b, k): return _y(b, b.lines[k]) - _y(b, b.lines[k - 1])
+
+def _leading(works):
+    """원본의 줄 간격(글자 크기의 배수). 쪽마다 재고, 줄이 적은 쪽은 문서의 값을 쓴다. 각주는 따로 잰다."""
+    A = {}
+    for w in works:
+        for b in w.blocks:
+            if b.role in ('body', 'note') and b.lines:
+                A.setdefault((b.role == 'note', w.index), []).extend(z for z in (_step(b, k) / b.em for k in range(1, len(b.lines))) if .9 < z < 3.2)
+    D = {n: float(np.median(z)) if len(z) > 3 else None for n in (False, True) for z in [[x for (m, _), v in A.items() if m == n for x in v]]}
+    body = D[False] or 1.6; note = D[True] or min(body, 1.4)
+    def lead(w, b):
+        n = b.role == 'note'; z = A.get((n, w.index), [])
+        return float(np.median(z)) if len(z) >= 8 else note if n else body
+    return lead
+
+def _scaled(extra, unit, pitch):
+    """원본에서 줄 간격보다 더 벌어진 만큼을 화면의 줄 간격에 맞춘 크기로 바꾼다. 재는 오차는 버리고, 두 줄까지만 둔다."""
+    r = extra / unit
+    return 0.0 if r < .15 else min(2.0, r) * pitch
+
+def _before(w, R, i, line, lead, pitch, em):
+    """원본에서 바로 위에 있던 덩어리와의 간격. 바로 위가 읽는 순서로도 바로 앞일 때만 안다. 모르면 None."""
+    b = w.blocks[i]; W = w.shape[1]
+    def box(j): return R[j][:4] if R[j] else rbox(w.blocks[j].crop, W) if b.vertical else w.blocks[j].crop
+    pr = [j for j in range(i) if w.blocks[j].role != 'drop' and (w.blocks[j].role != 'note' or b.role == 'note') and hasattr(w.blocks[j], 'crop')]
+    if not pr: return None
+    q = pr[-1]; p = w.blocks[q]; me, up = box(i), box(q)
+    if p.role != 'atomic' and (p.vertical != b.vertical or not p.lines): return None
+    ov = lambda a, c: min(a[2], c[2]) - max(a[0], c[0]) > .3 * min(a[2] - a[0], c[2] - c[0])
+    if not ov(me, up) or up[1] >= me[1]: return None
+    if any(ov(me, box(j)) and up[1] < box(j)[1] < me[1] for j in range(len(w.blocks)) if j not in (i, q) and w.blocks[j].role != 'drop' and w.blocks[j].gray_z is not None): return None
+    unit = lead(w, b) * (b.em if b.role == 'note' and b.em else w.body)
+    if line is not None and p.role != 'atomic':
+        want = (lead(w, p) * p.em + lead(w, b) * b.em) / 2
+        return _scaled(R[i][1] + _y(b, line) - R[q][1] - _y(p, p.lines[-1]) - want, unit, pitch)
+    top = R[i][1] + line.b0 if line is not None else me[1]; bot = up[3] if p.role == 'atomic' else R[q][1] + p.lines[-1].b1
+    gap = max(0.0, top - bot) / unit * pitch - (pitch - em) / 2 - (.45 * em if line is not None else 0)       # 그림 아래에는 이미 .45em이 있다
+    return float(np.clip(gap, 0, 2 * pitch))
+
+def _smudge(g, em):
+    """글자가 아니라 스캔 얼룩인가. 글자 크기의 획이 적고 티끌이 대부분이면 얼룩이다."""
+    s = cv2.connectedComponentsWithStats((g < 128).astype(np.uint8), connectivity=8)[2][1:]
+    if not len(s): return True
+    w, h = (s[:, 0] + s[:, 2]).max() - s[:, 0].min(), (s[:, 1] + s[:, 3]).max() - s[:, 1].min()
+    big = np.maximum(s[:, 2], s[:, 3]) >= .45 * min(w, h, em)
+    return bool(s[big, 4].sum() < .4 * s[:, 4].sum() and (s[:, 4] < .004 * em * em).mean() > .6)
+
+def _edges(works, dev, numbers, heads):
+    """쪽 번호와 장 이름을 모아 화면 가장자리에 그릴 준비를 한다. 비워 둘 폭과 그리는 함수를 돌려준다."""
+    none = (0, 0, 0, 0), None
+    if not (numbers or heads): return none
+    em = dev.em; m = dev.margin; seen = [(w.index, (b.box[1] + b.box[3]) / 2 / w.shape[0]) for w in works for b in w.blocks if b.role == 'drop' and b.label in ('header', 'footer', 'number')]
+    items = {}
+    for w in works:
+        tx = [b.box for b in w.blocks if b.role != 'drop']
+        if not tx: continue
+        x0, y0, x1, y1 = min(t[0] for t in tx), min(t[1] for t in tx), max(t[2] for t in tx), max(t[3] for t in tx); e = w.body
+        for b in w.blocks:
+            if b.role != 'drop' or getattr(b, 'gray_z', None) is None or not b.n: continue
+            if b.label not in ('header', 'footer', 'number'):              # 모형이 이름 붙이지 않은 여백의 글은 다른 쪽의 같은 높이에 장 이름이나 쪽 번호가 있을 때만 믿는다
+                if b.label in ('orphan', 'footnote', 'vision_footnote') or not any(j != w.index and abs(y - (b.box[1] + b.box[3]) / 2 / w.shape[0]) * w.shape[0] < .6 * e for j, y in seen): continue
+            X0, Y0 = b.crop[:2]; g = b.gray_z.get()
+            if _smudge(g, e): continue
+            up = g.shape[0] > 2 * g.shape[1]; ink = b.ink_z.get(); R = T.runs(ink.any(1 if up else 0)); parts = []
+            for p, q in R:
+                if parts and p - parts[-1][1] < 2 * e: parts[-1][1] = q
+                else: parts.append([p, q])
+            if b.label != 'number' and len(parts) > 1:                     # 장 이름과 쪽 번호가 한 상자에 든 것은 바깥쪽의 짧은 조각을 번호로 본다
+                L = (Y0, w.shape[0]) if up else (X0, w.shape[1]); c = [(min(L[0] + p, L[1] - L[0] - q), n) for n, (p, q) in enumerate(parts) if n in (0, len(parts) - 1) and q - p < 2.6 * e]
+                num = min(c)[1] if c else -1
+            else: num = 0 if b.label == 'number' or b.label not in ('header', 'footer') and parts and parts[0][1] - parts[0][0] < 2.6 * e else -1
+            for n, (p, q) in enumerate(parts):
+                if not (numbers if n == num or b.label == 'number' else heads): continue
+                s = g[p:q] if up else g[:, p:q]; k = _trim(s)
+                if not k or max(k[1] - k[0], k[3] - k[2]) < .3 * e: continue
+                s = s[k[0]:k[1], k[2]:k[3]]; cx, cy = X0 + k[2] + (0 if up else p) + s.shape[1] / 2, Y0 + k[0] + (p if up else 0) + s.shape[0] / 2
+                side = min((cy - y0, 0), (x1 - cx, 1), (y1 - cy, 2), (cx - x0, 3))[1]
+                if s.shape[0 if side in (0, 2) else 1] > 2.4 * e: continue      # 가장자리에서 안쪽으로 두툼한 것은 색인용 쪽지다
+                f = min(.85 * em / e, 1.6 * em / max(1, min(s.shape)))
+                im = cv2.resize(s, (max(1, round(s.shape[1] * f)), max(1, round(s.shape[0] * f))), interpolation=cv2.INTER_AREA if f < 1 else cv2.INTER_CUBIC)
+                pos = (cx - x0) / max(1, x1 - x0) if side in (0, 2) else (cy - y0) / max(1, y1 - y0)
+                items.setdefault(w.index, []).append((side, float(np.clip(pos, 0, 1)), im))
+    if not items: return none
+    thick = [0, 0, 0, 0]
+    for v in items.values():
+        for side, _, im in v: thick[side] = max(thick[side], im.shape[0 if side in (0, 2) else 1])
+    pad = int(.8 * em); inset = tuple(t and t + pad for t in thick)
+    def draw(full, index):
+        for side in range(4):
+            z = sorted((x for x in items.get(index, []) if x[0] == side), key=lambda x: x[1]); ax = 1 if side in (0, 2) else 0
+            if not z: continue
+            room = full.shape[ax] - 2 * m; gapw = .8 * em; ims = [x[2] for x in z]; tot = sum(i.shape[ax] for i in ims) + gapw * (len(ims) - 1)
+            if tot > room: k = room / tot; ims = [cv2.resize(i, (max(1, int(i.shape[1] * k)), max(1, int(i.shape[0] * k))), interpolation=cv2.INTER_AREA) for i in ims]
+            at = []
+            for (_, pos, _), i in zip(z, ims): n = i.shape[ax]; at.append(max(m + pos * room - n / 2, at[-1][1] + gapw if at else m)); at[-1] = (at[-1], at[-1] + n)
+            lim = m + room
+            for n in range(len(at) - 1, -1, -1):
+                a, c = at[n]; d = max(0, c - lim); at[n] = (a - d, c - d); lim = a - d - gapw
+            for (a, _), i in zip(at, ims):
+                t = i.shape[1 - ax]; near_ = m if side in (0, 3) else full.shape[1 - ax] - m - t
+                _put(full, i, a if ax else near_, near_ if ax else a)
+    return inset, draw
 
 def _centred(works):
     """구두점을 칸 가운데 두는 조판(대만, 홍콩)인가."""

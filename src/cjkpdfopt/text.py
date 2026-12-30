@@ -216,6 +216,7 @@ def segment(line: Line, ink, chars, lang, ww=.92, vertical=False):
         for u, v in zip(cur, cur[1:]):
             m = (u[3] + v[1]) / 2
             lo, hi = int(max(0, min(m, u[3]) - CUT * em)), int(min(len(col), max(m, v[1]) + CUT * em) + 1)
+            lo, hi = max(lo, int((u[1] + u[3]) / 2)), min(hi, int((v[1] + v[3]) / 2) + 1)      # 옆 글자의 가운데를 넘지 않는다
             if hi - lo < 1: bounds.append(m); continue
             s = col[lo:hi]; s = s + .25 * np.abs(np.arange(lo, lo + len(s)) - m) * (s > 0); z = np.flatnonzero(s == s.min())
             bounds.append(lo + float(z[np.argmin(np.abs(z + lo - m))]) + .5)

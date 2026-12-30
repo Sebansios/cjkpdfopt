@@ -41,8 +41,13 @@ On the first run, it downloads a model that finds the body text, titles and figu
 | Text size | `--font-pt 12` | 10.5 |
 | Line spacing | `--leading 1.8` | 1.62 |
 | Margin (mm) | `--margin-mm 5` | 3.2 |
+| Position of footnotes | `--footnotes bottom` | `after` (after the paragraph) |
+| Original page numbers | `--page-numbers keep` | `remove` |
+| Book and chapter titles in the margins | `--running-heads keep` | `remove` |
 | Direction of vertical documents | `--direction horizontal` | kept vertical |
 | Number of pages processed at once | `--jobs 2` | 3 |
+
+Footnotes can go after the paragraph (`after`), at the bottom of the screen (`bottom`) or at the end of the document (`end`), or be left out (`remove`). With `keep`, page numbers and the book or chapter titles repeated in the margins appear on every screen, in the same position as in the source.
 
 If you run out of memory, lower `--jobs`. Each page being processed uses about 0.7 GB.
 
@@ -50,8 +55,8 @@ If you run out of memory, lower `--jobs`. Each page being processed uses about 0
 
 - Documents with several columns become a single column.
 - Paragraphs split across pages are joined again.
-- Running heads and page numbers are removed.
-- Footnotes are placed after the body paragraphs of their page, in smaller text.
+- The spacing between headings, quotations and paragraphs stays in proportion to the source.
+- Page numbers and running heads are removed, and footnotes are placed after the body paragraphs of their page, in smaller text. Both can be changed in the settings.
 - Tables, figures and formulas set on their own lines are kept whole, each as one image.
 - Tilted scans are straightened, and background stains and the shadow along the binding are removed. Some may remain.
 - Lines are broken so that a full stop or closing bracket does not start a line.

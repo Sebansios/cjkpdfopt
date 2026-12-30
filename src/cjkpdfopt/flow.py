@@ -32,7 +32,7 @@ class Para:
 
 @dataclass
 class Pic:
-    img: np.ndarray; scale: float; role: str = 'atomic'; src: tuple = (); turn: bool = True
+    img: np.ndarray; scale: float; role: str = 'atomic'; src: tuple = (); turn: bool = True; before: float = 0.0
 
 @dataclass
 class Out:
@@ -86,31 +86,65 @@ def place_line(p, i, k, w, last, width, canvas_h=None):
 
 class Composer:
     """한 방향 글틀에서 쪽을 채운다. 세로쓰기면 다 채운 뒤 시계 방향으로 돌린다."""
-    def __init__(self, dev: Device, sink=None):
+    def __init__(self, dev: Device, sink=None, inset=(0, 0, 0, 0), edge=None):
         self.dev = dev; self.pages: list[Out] = []; self.sink = sink or self.pages.append; self.v = None; self.cur = None
+        self.inset = inset; self.edge = edge                    # 위, 오른쪽, 아래, 왼쪽에 비워 둘 폭과 그 자리에 그리는 함수
+        self.queue = []; self.feet = []                         # 화면 아래에 놓을 각주 줄. 차례를 기다리는 것과 이 화면에 놓을 것
     def _open(self):
-        d = self.dev; W, H = (d.h, d.w) if self.v else (d.w, d.h)
+        d = self.dev; t, r, b, l = self.inset; w, h = d.w - l - r, d.h - t - b; W, H = (h, w) if self.v else (w, h)
         self.cur = np.full((H, W), 255, np.uint8); self.placed = []; self.y = d.margin; self.W, self.H = W, H; self.fresh = True
+        self.bot = H - d.margin; self.feet = []; self._foot()
     def flush(self):
         if self.cur is None: return
-        if not self.fresh: self.sink(Out(np.rot90(self.cur, -1).copy() if self.v else self.cur, self.v, self.placed))
+        if self.feet:
+            m = self.dev.margin; y = self.bot + .3 * self.dev.em; self.cur[int(y):int(y) + 2, m:m + int(5 * self.dev.em)] = 120; y += .3 * self.dev.em
+            for gs, xs, u, d in self.feet:
+                for g, x in zip(gs, xs): self._paste(g.img, m + x - g.off, y + u - g.up); self.placed.append((g, m + x, y + u, 0))
+                y += u + d
+        if not self.fresh or self.feet:
+            im = np.rot90(self.cur, -1).copy() if self.v else self.cur
+            if any(self.inset) or self.edge:
+                t, r, b, l = self.inset; full = np.full((self.dev.h, self.dev.w), 255, np.uint8); full[t:t + im.shape[0], l:l + im.shape[1]] = im; im = full
+                s = next((o[0].src[0] for o in self.placed if o[0].src), None)
+                if self.edge and s is not None: self.edge(im, s)
+            self.sink(Out(im, self.v, self.placed))
         self.cur = None
     def orient(self, v):
-        if self.v != v or self.cur is None: self.flush(); self.v = v; self._open()
+        if self.v != v or self.cur is None:
+            if self.v != v: self.drain()
+            self.flush(); self.v = v; self._open()
     def newpage(self): self.flush(); self._open()
+    def drain(self):
+        """기다리는 각주를 모두 내보낸다."""
+        while self.queue: self.newpage()
+    def note(self, p: Para):
+        """각주를 화면 아래에 놓는다. 자리가 모자라면 남은 줄을 다음 화면 아래로 넘긴다."""
+        if not p.glyphs: return
+        width = self.W - 2 * self.dev.margin; pitch = p.em * min(self.dev.leading, 1.45)
+        for i, k, w, last in break_lines(p, width):
+            gs = p.glyphs[i:k]; xs = place_line(p, i, k, w, last, width); q = [n for n, g in enumerate(gs) if not g.hide or n == len(gs) - 1]
+            u = max(max(g.up for g in gs) + .06 * p.em, pitch / 2); d = max(max(g.down for g in gs) + .06 * p.em, pitch / 2)
+            self.queue.append(([gs[n] for n in q], [xs[n] for n in q], u, d))
+        self._foot()
+    def _foot(self):
+        while self.queue:
+            h = self.queue[0][2] + self.queue[0][3] + (0 if self.feet else .6 * self.dev.em)
+            least = self.dev.margin + .4 * (self.H - 2 * self.dev.margin)       # 본문 자리를 적어도 4할은 남긴다
+            if self.bot - h < max(self.y, least): break
+            self.bot -= h; self.feet.append(self.queue.pop(0))
     def para(self, p: Para):
         if not p.glyphs: return
         m = self.dev.margin; width = self.W - 2 * m; L = break_lines(p, width); pitch = p.em * self.dev.leading
         if p.before and not self.fresh: self.y += p.before
         if p.role == 'title':
-            need = pitch * len(L) + self.dev.em * self.dev.leading * 2
-            if self.y + need > self.H - m and not self.fresh: self.newpage()
+            need = pitch * len(L) + self.dev.em * self.dev.leading * 3
+            if self.y + need > self.bot and not self.fresh: self.newpage()
         for n, (i, k, w, last) in enumerate(L):
             gs = p.glyphs[i:k]
             up = max(g.up for g in gs); down = max(g.down for g in gs)
             u = max(up + .06 * p.em, pitch / 2); d = max(down + .06 * p.em, pitch / 2)
             top_u = max(up, .5 * p.em) if self.fresh else u
-            if self.y + top_u + max(down, .5 * p.em) > self.H - m + 1 and not self.fresh: self.newpage(); top_u = max(up, .5 * p.em)
+            if self.y + top_u + max(down, .5 * p.em) > self.bot + 1 and not self.fresh: self.newpage(); top_u = max(up, .5 * p.em)
             cy = self.y + top_u
             for g, x in zip(gs, place_line(p, i, k, w, last, width)):
                 if g.hide and g is not gs[-1]: continue
@@ -129,13 +163,15 @@ class Composer:
         if p.turn and s < .62 * p.scale and s2 > 1.25 * s: img = np.rot90(img, 1); h, w = img.shape; s = s2; turn = True
         nw, nh = max(1, int(w * s)), max(1, int(h * s))
         im = cv2.resize(img.copy(), (nw, nh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)
-        pad = .45 * self.dev.em
-        if self.y + nh + (0 if self.fresh else pad) > self.H - m + 1 and not self.fresh: self.newpage()
-        if not self.fresh: self.y += pad
+        pad = .45 * self.dev.em; lead = max(pad, p.before)
+        if self.y + nh + (0 if self.fresh else pad) > self.bot + 1 and not self.fresh: self.newpage()
+        if self.y + nh > self.bot + 1:                                          # 각주가 자리를 차지해 그림이 안 들어가면 각주를 다음으로 미룬다
+            self.queue = self.feet + self.queue; self.feet = []; self.bot = self.H - m
+        if not self.fresh: self.y += min(lead, max(pad, self.bot - self.y - nh))
         self._paste(im, m + (W - nw) / 2, self.y); self.placed.append((p, m + (W - nw) / 2, self.y, s, turn))
         self.y += nh + pad; self.fresh = False
     def rule(self):
         if self.fresh: return
         m = self.dev.margin; self.y += .35 * self.dev.em
-        if self.y > self.H - m - 2 * self.dev.em: self.newpage(); return
+        if self.y > self.bot - 2 * self.dev.em: self.newpage(); return
         self.cur[int(self.y):int(self.y) + 2, m:m + int(5 * self.dev.em)] = 120; self.y += .35 * self.dev.em
