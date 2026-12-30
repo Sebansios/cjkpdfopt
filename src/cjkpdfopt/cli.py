@@ -54,7 +54,7 @@ def _ko():
 
 def main(argv=None):
     ko = _ko(); m = lambda k, e: k if ko else e
-    a = argparse.ArgumentParser(prog='cjkpdfopt', description=m('스캔한 책이나 논문 PDF를 전자책 단말기에서 읽기 좋게 바꾼다', 'Reflow CJK PDFs for e-reader screens without OCR'))
+    a = argparse.ArgumentParser(prog='cjkpdfopt', description=m('PDF의 본문을 전자책 단말기의 화면 크기에 맞춰 다시 배열한다', 'Reflow CJK PDFs for e-reader screens without OCR'))
     a.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     a.add_argument('input', help=m('원본 PDF', 'source PDF'))
     a.add_argument('-o', '--output', help=m('결과 PDF(기본: 원본이름.reflow.pdf)', 'output PDF (default: <input>.reflow.pdf)'))
