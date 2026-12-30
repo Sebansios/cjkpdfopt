@@ -2,78 +2,96 @@
 
 [한국어](README.md) | English
 
-Reflows Korean, Japanese and Chinese PDFs for e-reader screens. It takes scans and digital PDFs, horizontal or vertical.
+cjkpdfopt rearranges the body text of a PDF to fit the screen of an e-reader.
 
-There is no OCR and no font substitution. The original glyph images are cut out and set into new lines, so rare Han characters, Khitan and Tangut script keep their shapes.
+When an A4 or A5 PDF is shown one page at a time on a 6-inch screen, the text is too small to read comfortably. cjkpdfopt cuts each character out of the page image and breaks the lines again to fit the width of the screen, so you can read without zooming or panning.
 
-Inspired by [k2pdfopt](https://www.willus.com/k2pdfopt/). It does not use k2pdfopt's code.
+Inspired by [k2pdfopt](https://www.willus.com/k2pdfopt/), but uses none of its code.
 
-![A skewed two-column scan reflowed onto two e-reader screens](docs/assets/demo.png)
+![Left: a two-column source page. Right: two pages of converted output](docs/assets/demo.png)
 
-Left: source page. Right: two output screens. The text is Natsume Soseki's "I Am a Cat", rendered to look like a scan.
+Left: one page of the source. Right: two pages of the output. (Sample text: "I Am a Cat" by Natsume Soseki)
 
-## Usage
+- It converts Korean, Japanese, Chinese and English documents, including vertical text.
+- It converts both scanned PDFs, where each page is an image, and PDFs that contain their characters as text.
+- It does not use OCR. It moves the images of the characters, so no character is misrecognised and replaced by another, and Han characters missing from Unicode, Khitan script and Tangut script keep their original shapes.
 
-Requires Python 3.11 or later.
+## Installation and use
+
+Python 3.11 or later is required.
 
 ```sh
 pip install git+https://github.com/Sebansios/cjkpdfopt
-cjkpdfopt book.pdf -o book.reflow.pdf -l ja
+cjkpdfopt book.pdf -l ja
 ```
 
-The first run downloads the PP-DocLayoutV4 layout model (about 137 MB) from Hugging Face. After that it works offline, and documents never leave your machine. To use a copy you already have, set `CJKPDFOPT_MODEL` to its path.
+This creates `book.reflow.pdf` in the same folder. Copy that file to your e-reader.
 
-`-l` is the main language of the document (`ko`, `ja`, `zh`, `en`). It selects the spacing and line-breaking rules.
+After `-l`, give the language of the document: `ko` for Korean, `ja` for Japanese, `zh` for Chinese, `en` for English.
 
-| Option | Meaning | Default |
+On the first run, it downloads a model that finds the body text, titles and figures on a page (PP-DocLayoutV4, about 137 MB) from Hugging Face. Conversion runs only on your computer, and your PDFs are not sent anywhere.
+
+## Settings
+
+| What you want | Example | Default |
 |---|---|---|
-| `--pages 10-40,55` | Convert some pages only | all |
-| `--direction horizontal` | Turn vertical text into horizontal text | `keep` |
-| `--screen 1072x1448 --ppi 300` | Device screen | Kindle Paperwhite (10th gen) |
-| `--font-pt 10.5 --leading 1.62 --margin-mm 3.2` | Text size, line height, margin | as shown |
-| `--jobs 3` | Pages read in parallel, about 0.7 GB of memory each | 3 |
+| Convert only some pages | `--pages 10-40,55` | all pages |
+| Name the output file | `-o output.pdf` | `<input>.reflow.pdf` |
+| Match your e-reader's screen | `--screen 1264x1680 --ppi 300` | 1072x1448, 300 ppi (Kindle Paperwhite, 10th generation) |
+| Text size | `--font-pt 12` | 10.5 |
+| Line spacing | `--leading 1.8` | 1.62 |
+| Margin (mm) | `--margin-mm 5` | 3.2 |
+| Turn vertical text into horizontal text | `--direction horizontal` | vertical text stays vertical |
+| Number of pages processed at once | `--jobs 2` | 3 |
 
-## What it does
+If you run out of memory, lower `--jobs`. Each page being processed uses about 0.7 GB.
 
-1. Cleans the background, deskews, turns sideways pages upright, removes gutter shadows
-2. Separates body text, titles, footnotes, tables and figures, and finds the reading order
-3. Splits lines into characters; a small classifier recognises punctuation classes
-4. Sets the characters on new screens with line-breaking rules, word spacing, indents, ruby and emphasis dots
-5. Checks the ink: counts every text pixel of the source that is missing from the output
+## What changes in the output
 
-Tables, figures and formulas are kept as images. Running heads and page numbers are removed.
+- Documents with several columns become a single column.
+- Paragraphs split across pages are joined again.
+- Running heads and page numbers are removed.
+- Footnotes are placed after the body paragraphs of their page, in smaller text.
+- Tables, figures and formulas set on their own lines are kept whole, each as one image.
+- Tilted scans are straightened, and background stains and the shadow along the binding are removed. Some may remain.
+- Lines are broken so that a full stop or closing bracket does not start a line.
 
-## Limits
+When the conversion ends, it checks whether any part of the source's characters is missing from the output and tells you. It cannot detect body text that it mistook for a running head or a figure.
 
-- Woodblock prints and facsimiles of old books are out of scope.
-- The output has no text layer or table of contents, so it cannot be searched or copied.
-- In scanned Korean, a line end may or may not be a word boundary. Those places get a half-width space.
-- Slides and other pages where position carries meaning lose their layout.
-- Large tables are scaled down to the screen, so their text gets small.
-- In vertical-to-horizontal conversion, warichu, kanbun marks, `〳〵` and some Latin letters may stay rotated.
-- Tested on macOS (Apple Silicon) only. Windows and Linux are untested.
+## What does not work well
 
-## Measurements
+- Woodblock-printed books and their facsimiles are not supported.
+- You cannot search or copy text in the output PDF. It has no table of contents either.
+- In scanned Korean documents, spacing may be wrong where a line ended in the source. The image alone does not show whether that point is between two words or inside one.
+- Documents that place text around the page, such as slides and tree diagrams, do not keep their original layout.
+- Tables larger than the screen are scaled down to fit, so their text gets smaller.
+- When vertical text is turned horizontal, Latin letters, kanbun reading marks and notes set as two small lines within one line may stay rotated by 90 degrees.
+- It has been tested only on macOS (Apple Silicon), not on Windows or Linux.
 
-Nine digital PDFs used in development were rasterised, processed like scans and compared with their real text. They are cleaner than real scans.
+## How accurate it is
 
-| Measure | Result |
+I converted 14 documents that had not been used in development up to that point, and checked the first 8 pages of each output by eye. Ten could be read without trouble. Four had places where characters were split or the layout was broken, but the content was still readable.
+
+I also turned 9 PDFs that contain their characters as text into images, converted them, and compared the 1,628 new line breaks with the original text. These 9 documents were used in development and have no scanning noise, so real scanned PDFs may have more errors.
+
+| Error | Count |
 |---|---|
-| Cell boundaries that cut through a character | 0.80% (364/45,527) |
-| Line breaks inside a character | 0.49% (8/1,628) |
-| Line-breaking rule violations | 0.61% (10/1,628) |
+| One character split across two lines | 8 (0.49%) |
+| A full stop or closing bracket at the start of a line, or an opening bracket at the end of one | 10 (0.61%) |
 
-On 14 unseen documents, judged by eye on the first eight screens of the first run, 10 read like a book and 4 were readable with flaws. A 350-page scanned book took about 12 minutes on an 8-core Mac.
+Converting a 350-page scanned PDF took about 12 minutes on an 8-core Apple Silicon Mac.
 
-## Tests
+## Development
 
 ```sh
+git clone https://github.com/Sebansios/cjkpdfopt
+cd cjkpdfopt
 pip install -e '.[dev]'
 python -m pytest
 ```
 
-`scripts/run_suite.py` and `scripts/score.py` run on PDFs you put in `corpus/<set>/`, with names starting with `ko_`, `ja_`, `zh_` or `en_`. The development samples are copyrighted and not included.
+To test on a batch of your own PDFs, put them in `corpus/dev/` and run `python scripts/run_suite.py dev`. File names must start with `ko_`, `ja_`, `zh_` or `en_`. The documents used in development are copyrighted and are not in this repository.
 
-## Licence
+## License
 
-[AGPL-3.0](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the libraries and the model.
+[AGPL-3.0](LICENSE). The licenses of the libraries and the model are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
