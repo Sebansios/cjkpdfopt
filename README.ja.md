@@ -4,6 +4,12 @@
 
 PDFの本文を、電子書籍リーダー、スマートフォン、タブレットの画面サイズに合わせて配置し直すプログラムです。
 
+<p align="center">
+  <a href="https://pdf.sebansios.com/?lang=ja"><img src="docs/assets/try-ja.svg" alt="ウェブで試す" height="64"></a><br>
+  <a href="https://pdf.sebansios.com/?lang=ja"><b>pdf.sebansios.com</b></a><br>
+  インストールせずに、ブラウザー上で変換できます。PDFを外部に送信しません。
+</p>
+
 A4やA5のPDFを6インチの画面に1ページずつ表示すると、文字が小さくて読みにくくなります。cjkpdfoptは、ページの画像から文字を1つずつ切り出し、画面の幅に合わせて改行し直します。拡大したり横にスクロールしたりせずに読めます。
 
 [k2pdfopt](https://www.willus.com/k2pdfopt/)から着想を得ていますが、コードは使用していません。

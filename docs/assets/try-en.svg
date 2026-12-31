@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="330" height="64" viewBox="0 0 330 64" role="img" aria-label="Try it on the web">
+<defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#2f1d3f"/><stop offset="1" stop-color="#7b78aa"/></linearGradient></defs>
+<rect width="330" height="64" fill="url(#g)"/>
+<text x="150.0" y="33" fill="#fff" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Apple SD Gothic Neo','Hiragino Sans','PingFang SC','Malgun Gothic','Yu Gothic','Microsoft YaHei','Noto Sans CJK KR',sans-serif" font-size="24" font-weight="700" text-anchor="middle" dominant-baseline="middle">Try it on the web</text>
+<path d="M280 20v24l21-12z" fill="#fff"/>
+</svg>

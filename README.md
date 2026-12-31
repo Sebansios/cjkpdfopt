@@ -4,6 +4,12 @@
 
 PDF의 본문을 전자책 단말기, 휴대전화, 태블릿의 화면 크기에 맞춰 다시 배열하는 프로그램입니다.
 
+<p align="center">
+  <a href="https://pdf.sebansios.com/?lang=ko"><img src="docs/assets/try-ko.svg" alt="웹에서 써보기" height="64"></a><br>
+  <a href="https://pdf.sebansios.com/?lang=ko"><b>pdf.sebansios.com</b></a><br>
+  설치하지 않고 브라우저에서 바로 변환합니다. PDF는 외부로 전송하지 않습니다.
+</p>
+
 A4나 A5 크기의 PDF를 6인치 화면에 한 쪽씩 띄우면 글자가 작아 읽기 어렵습니다. cjkpdfopt는 각 쪽의 이미지에서 글자를 하나씩 잘라 낸 다음, 화면 너비에 맞춰 줄을 새로 나눕니다. 그래서 화면을 확대하거나 옆으로 밀지 않고 읽을 수 있습니다.
 
 [k2pdfopt](https://www.willus.com/k2pdfopt/)에서 영감을 받아 만들었으나, 코드는 사용하지 않았습니다.

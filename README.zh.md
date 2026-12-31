@@ -4,6 +4,12 @@
 
 cjkpdfopt 是一个按照电子书阅读器、手机和平板电脑的屏幕尺寸重新排列 PDF 正文的程序。
 
+<p align="center">
+  <a href="https://pdf.sebansios.com/?lang=zh"><img src="docs/assets/try-zh.svg" alt="在线试用" height="64"></a><br>
+  <a href="https://pdf.sebansios.com/?lang=zh"><b>pdf.sebansios.com</b></a><br>
+  无需安装，直接在浏览器中转换，不会向外部发送 PDF。
+</p>
+
 在 6 英寸屏幕上整页显示 A4 或 A5 大小的 PDF 时，文字太小，不便阅读。cjkpdfopt 从页面图像中逐个切出文字，再按屏幕宽度重新换行，因此无需放大或左右拖动即可阅读。
 
 本项目受 [k2pdfopt](https://www.willus.com/k2pdfopt/) 启发，但未使用其代码。

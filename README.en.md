@@ -4,6 +4,12 @@
 
 cjkpdfopt rearranges the body text of a PDF to fit the screen of an e-reader, phone or tablet.
 
+<p align="center">
+  <a href="https://pdf.sebansios.com/?lang=en"><img src="docs/assets/try-en.svg" alt="Try it on the web" height="64"></a><br>
+  <a href="https://pdf.sebansios.com/?lang=en"><b>pdf.sebansios.com</b></a><br>
+  Converts in your browser, with nothing to install. Your PDFs are not sent anywhere.
+</p>
+
 When an A4 or A5 PDF is shown one page at a time on a 6-inch screen, the text is too small to read comfortably. cjkpdfopt cuts each character out of the page image and breaks the lines again to fit the width of the screen, so you can read without zooming or panning.
 
 Inspired by [k2pdfopt](https://www.willus.com/k2pdfopt/), but uses none of its code.
