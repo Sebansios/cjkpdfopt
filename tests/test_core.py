@@ -1,9 +1,9 @@
 """글꼴로 만든 작은 문서와 손으로 만든 잉크로 도는 빠른 시험."""
-import sys
+import os, sys
 from pathlib import Path
 import numpy as np, pymupdf, pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from cjkpdfopt import cli, page as P, text as T, flow as F, build
+from cjkpdfopt import cli, page as P, text as T, flow as F, build, layout
 
 GOTHIC = '/System/Library/Fonts/AppleSDGothicNeo.ttc'          # 내장 korea 글꼴은 빈칸이 한 칸 폭이라 표처럼 보인다
 KO = '한국어 문장은 줄이 바뀌어도 낱말의 모양과 띄어쓰기가 남아 있어야 읽을 수 있다. '
@@ -133,3 +133,32 @@ def test_scan_smudges_are_not_kept_as_running_heads():
     for _ in range(25): y, x = rng.integers(2, 42), rng.integers(2, 92); smudge[y:y + 2, x:x + 2] = 0
     number = np.full((46, 97), 255, np.uint8); number[8:38, 20:26] = 0; number[8:38, 45:51] = 0
     assert build._smudge(smudge, 40) and not build._smudge(number, 40)
+
+
+def test_layout_model_falls_back_to_cpu(monkeypatch):
+    class S:
+        def __init__(s, v, bad=False): s.v, s.bad = v, bad
+        def run(s, _, x):
+            if s.bad: raise RuntimeError('device lost')
+            return s.v
+    x = {'scale_factor': np.array([[1.0, 1.0]])}; one = [np.array([[0, .9, 10, 10, 50, 50.0]])]; far = [np.array([[0, .9, 10, 10, 90, 50.0]])]
+    def net(want, gpu, platform='darwin'):
+        def open_(g):
+            if not g: return S(one)
+            if gpu is None: raise RuntimeError('no GPU')
+            return gpu
+        monkeypatch.setenv('CJKPDFOPT_DEVICE', want); monkeypatch.setattr(layout, '_open', open_); monkeypatch.setattr(layout.sys, 'platform', platform); return layout.Net()
+    assert net('auto', None).run(x) is one                                  # GPU가 없다
+    assert net('auto', S(None, bad=True)).run(x) is one                     # 돌다가 멈춘다
+    assert net('auto', S(far), 'linux').run(x) is one                       # 결과가 CPU와 다르다
+    assert net('cpu', S(far)).run(x) is one and net('auto', S(far)).run(x) is far
+    with pytest.raises(RuntimeError): net('gpu', None)
+
+
+def test_result_does_not_depend_on_jobs(tmp_path):
+    f = _doc(tmp_path); a, b = (cli.convert(f, 'ja', jobs=j)[2] for j in (1, 2))
+    assert len(a) == len(b) and all((p.img == q.img).all() for p, q in zip(a, b))
+
+
+def test_runtime_telemetry_is_off():
+    assert os.environ['ORT_DISABLE_TELEMETRY'] == '1'

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from collections import Counter
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 import cv2, numpy as np
 from . import layout, text as T, marks as M
 from .flow import Glyph, Para, Pic, Composer, Device
@@ -208,7 +209,59 @@ def side_furniture(works, v):
             if v or len(tx) < 3 or x1 - x0 > 1.9 * w.em or y1 - y0 < 4 * (x1 - x0) or b.role == 'atomic' and b.label != 'orphan': continue
             if all(o is b or o.box[0] > x1 + .4 * w.em for o in tx) or all(o is b or o.box[2] < x0 - .4 * w.em for o in tx): b.role = 'drop'
 
-def analyze(works, lang):
+def _cells(w, lang, ww):
+    """한 쪽의 줄을 글자 칸으로 나누고 칸 사이 간격을 돌려준다."""
+    gaps = []
+    for i, b in enumerate(w.blocks):
+        if b.role in ('atomic', 'drop') or not b.lines: continue
+        X0, Y0, X1, Y1 = b.crop; ch = []; ink = _rot(b.ink_z.get(), b.vertical)
+        for c in w.chars:
+            mx, my = (c[1] + c[3]) / 2, (c[2] + c[4]) / 2
+            if X0 <= mx <= X1 and Y0 <= my <= Y1:
+                q = (c[1] - X0, c[2] - Y0, c[3] - X0, c[4] - Y0)
+                if b.vertical: q = rbox(q, X1 - X0)
+                ch.append((c[0], *q, c[5] - Y0 if c[5] is not None and not b.vertical else None))
+        heads = T.tall_heads(b.lines, ink, b.em) if lang != 'en' and b.role == 'body' and len(b.lines) > 1 else {}
+        if heads: ink = ink.copy()
+        for i0, (cs, _) in heads.items():
+            for c in cs: ink[max(0, c.box[0]):c.box[1], int(c.x0):int(c.x1)] = False
+        for i0, l in enumerate(b.lines):
+            lc = [c for c in ch if l.b0 - .1 * b.em <= (c[2] + c[4]) / 2 <= l.b1 + .1 * b.em]
+            l.em = b.em
+            # 글꼴 글자가 줄의 잉크를 거의 덮을 때만 믿는다
+            cov = 0
+            if lc:
+                m = np.zeros(ink.shape[1] + 2, bool)
+                for c in lc: m[max(0, int(c[1]) - 1):int(c[3]) + 2] = True
+                col = ink[int(l.b0):int(l.b1)].any(0); cov = (col & m[:len(col)]).sum() / max(1, col.sum())
+            T.segment(l, ink, lc if cov > .9 else [], lang, ww, b.vertical)
+            bl = [c[5] for c in lc if c[5] is not None and not c[0].isspace()] if cov > .9 else []
+            if len(bl) > 3 and l.cells: l.ref = (0.0, float(np.median(bl)) - .37 * b.em)
+            if l.cells:                              # 양 끝 칸이 빈자리의 먼지까지 물지 않게 한다
+                p, q = l.cells[0], l.cells[-1]; u = np.flatnonzero(ink[int(max(0, l.y0)):int(np.ceil(l.y1))].any(0)); u0, u1 = (u[0], u[-1] + 1) if len(u) else (p.x0, q.x1)
+                p.cut0 = max(p.cut0, min(u0 - 2, p.x0 - .3 * b.em)); q.cut1 = min(q.cut1, max(u1 + 2, q.x1 + .3 * b.em))
+                l.dust = []                          # 글에서 멀리 떨어진 깨알만 한 점은 글자 폭을 늘리므로 뺀다
+                for left, z0, z1 in ((True, p.cut0, p.x0 - .8 * b.em), (False, q.x1 + .8 * b.em, q.cut1)):
+                    z0, z1 = max(0, int(z0)), int(np.ceil(z1))
+                    if z1 <= z0: continue
+                    y0, y1 = int(max(0, l.y0)), int(np.ceil(l.y1)); far = ink[y0:y1, z0:z1]; near_ = ink[y0:y1, int(max(0, p.x0 - .8 * b.em)):max(0, int(p.x0))] if left else ink[y0:y1, int(np.ceil(q.x1)):int(q.x1 + .8 * b.em)]
+                    if far.any() and far.sum() < .012 * b.em ** 2 and not near_.any():
+                        l.dust.append((y0, y1, z0, z1))
+                        if left: p.cut0 = p.x0 - .3 * b.em
+                        else: q.cut1 = q.x1 + .3 * b.em
+                for c in l.cells[1:]:                # 올려 찍은 주석 번호는 앞 글자에 붙인다
+                    if not c.brk or c.x1 - c.x0 > .8 * b.em or c.kind == M.OPEN or getattr(c, 'po', 0) > .25 or c.text[:1] in T.NO_END and c.text: continue
+                    r = np.flatnonzero(ink[max(0, int(l.y0)):int(np.ceil(l.y1)), int(c.x0):int(np.ceil(c.x1))].any(1))
+                    if len(r) and .35 * b.em < r[-1] - r[0] < .75 * b.em and max(0, int(l.y0)) + (r[0] + r[-1]) / 2 < l.ref[0] * c.x0 + l.ref[1] - .15 * b.em: c.brk = False
+            gaps += [c.gap for c in l.cells[1:]]
+            if i0 in heads:
+                cs = heads[i0][0]
+                if l.cells: l.cells[0].brk = False; l.cells[0].gap = .35
+                l.cells = cs + l.cells; l.x0 = cs[0].x0
+                if i0 + 1 < len(b.lines): b.lines[i0 + 1].x0 = cs[0].x0
+    return gaps
+
+def analyze(works, lang, jobs=1):
     furniture(works)
     v = directions(works); side_furniture(works, v); med_h = np.median([q.shape[0] for q in works])
     for rnd in (0, 1):
@@ -233,61 +286,17 @@ def analyze(works, lang):
             same = abs(w.shape[0] - med_h) < .1 * w.shape[0]
             if same and not .8 < w.body / med < 1.25: w.body = med
     # 칸 나누기. 온전한 글자 폭(장평)을 문서에서 먼저 잰다
-    gaps = []; ws = []
+    ws = []
     for w in works:
         for b in w.blocks:
             if b.role != 'body': continue
             if b.lines: ws += b.runs
     ws = np.array([x for x in ws if .62 < x < 1.1]); ww = .92
     if len(ws) > 80: ww = float(np.clip(np.percentile(ws, 70), .72, 1.0))
-    for w in works:
-        for i, b in enumerate(w.blocks):
-            if b.role in ('atomic', 'drop') or not b.lines: continue
-            X0, Y0, X1, Y1 = b.crop; ch = []; ink = _rot(b.ink_z.get(), b.vertical)
-            for c in w.chars:
-                mx, my = (c[1] + c[3]) / 2, (c[2] + c[4]) / 2
-                if X0 <= mx <= X1 and Y0 <= my <= Y1:
-                    q = (c[1] - X0, c[2] - Y0, c[3] - X0, c[4] - Y0)
-                    if b.vertical: q = rbox(q, X1 - X0)
-                    ch.append((c[0], *q, c[5] - Y0 if c[5] is not None and not b.vertical else None))
-            heads = T.tall_heads(b.lines, ink, b.em) if lang != 'en' and b.role == 'body' and len(b.lines) > 1 else {}
-            if heads: ink = ink.copy()
-            for i0, (cs, _) in heads.items():
-                for c in cs: ink[max(0, c.box[0]):c.box[1], int(c.x0):int(c.x1)] = False
-            for i0, l in enumerate(b.lines):
-                lc = [c for c in ch if l.b0 - .1 * b.em <= (c[2] + c[4]) / 2 <= l.b1 + .1 * b.em]
-                l.em = b.em
-                # 글꼴 글자가 줄의 잉크를 거의 덮을 때만 믿는다
-                cov = 0
-                if lc:
-                    m = np.zeros(ink.shape[1] + 2, bool)
-                    for c in lc: m[max(0, int(c[1]) - 1):int(c[3]) + 2] = True
-                    col = ink[int(l.b0):int(l.b1)].any(0); cov = (col & m[:len(col)]).sum() / max(1, col.sum())
-                T.segment(l, ink, lc if cov > .9 else [], lang, ww, b.vertical)
-                bl = [c[5] for c in lc if c[5] is not None and not c[0].isspace()] if cov > .9 else []
-                if len(bl) > 3 and l.cells: l.ref = (0.0, float(np.median(bl)) - .37 * b.em)
-                if l.cells:                              # 양 끝 칸이 빈자리의 먼지까지 물지 않게 한다
-                    p, q = l.cells[0], l.cells[-1]; u = np.flatnonzero(ink[int(max(0, l.y0)):int(np.ceil(l.y1))].any(0)); u0, u1 = (u[0], u[-1] + 1) if len(u) else (p.x0, q.x1)
-                    p.cut0 = max(p.cut0, min(u0 - 2, p.x0 - .3 * b.em)); q.cut1 = min(q.cut1, max(u1 + 2, q.x1 + .3 * b.em))
-                    l.dust = []                          # 글에서 멀리 떨어진 깨알만 한 점은 글자 폭을 늘리므로 뺀다
-                    for left, z0, z1 in ((True, p.cut0, p.x0 - .8 * b.em), (False, q.x1 + .8 * b.em, q.cut1)):
-                        z0, z1 = max(0, int(z0)), int(np.ceil(z1))
-                        if z1 <= z0: continue
-                        y0, y1 = int(max(0, l.y0)), int(np.ceil(l.y1)); far = ink[y0:y1, z0:z1]; near_ = ink[y0:y1, int(max(0, p.x0 - .8 * b.em)):max(0, int(p.x0))] if left else ink[y0:y1, int(np.ceil(q.x1)):int(q.x1 + .8 * b.em)]
-                        if far.any() and far.sum() < .012 * b.em ** 2 and not near_.any():
-                            l.dust.append((y0, y1, z0, z1))
-                            if left: p.cut0 = p.x0 - .3 * b.em
-                            else: q.cut1 = q.x1 + .3 * b.em
-                    for c in l.cells[1:]:                # 올려 찍은 주석 번호는 앞 글자에 붙인다
-                        if not c.brk or c.x1 - c.x0 > .8 * b.em or c.kind == M.OPEN or getattr(c, 'po', 0) > .25 or c.text[:1] in T.NO_END and c.text: continue
-                        r = np.flatnonzero(ink[max(0, int(l.y0)):int(np.ceil(l.y1)), int(c.x0):int(np.ceil(c.x1))].any(1))
-                        if len(r) and .35 * b.em < r[-1] - r[0] < .75 * b.em and max(0, int(l.y0)) + (r[0] + r[-1]) / 2 < l.ref[0] * c.x0 + l.ref[1] - .15 * b.em: c.brk = False
-                gaps += [c.gap for c in l.cells[1:]]
-                if i0 in heads:
-                    cs = heads[i0][0]
-                    if l.cells: l.cells[0].brk = False; l.cells[0].gap = .35
-                    l.cells = cs + l.cells; l.x0 = cs[0].x0
-                    if i0 + 1 < len(b.lines): b.lines[i0 + 1].x0 = cs[0].x0
+    cut = lambda w: _cells(w, lang, ww)
+    if jobs > 1:                                                 # 쪽마다 따로라서 나란히 해도 결과가 같다
+        with ThreadPoolExecutor(jobs) as ex: gaps = [g for r in ex.map(cut, works) for g in r]
+    else: gaps = [g for w in works for g in cut(w)]
     g = np.array([x for x in gaps if .02 < x < .9]); thr = .24
     if lang in ('ko', 'en') and len(g) > 50:
         h, e = np.histogram(g, 44, (.02, .9)); c = (e[1:] + e[:-1]) / 2; best = -1

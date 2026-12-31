@@ -1,13 +1,16 @@
 [project]
 name = "cjkpdfopt"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Reflow scanned and digital CJK PDFs for e-readers, phones and tablets without OCR"
 requires-python = ">=3.11"
 readme = "README.md"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 authors = [{ name = "Sebansios" }]
-dependencies = ["numpy", "opencv-python-headless", "pymupdf", "onnxruntime"]
+dependencies = [
+  "numpy", "opencv-python-headless", "pymupdf", "onnxruntime>=1.24.4",
+  "onnxruntime-ep-webgpu>=0.6; sys_platform != 'darwin' or platform_machine == 'arm64'",
+]
 
 [project.optional-dependencies]
 dev = ["pytest", "scipy", "ocrmac; sys_platform == 'darwin'"]
@@ -17,11 +20,16 @@ train = ["torch", "onnx", "pillow", "scikit-learn"]
 cjkpdfopt = "cjkpdfopt.cli:main"
 
 [project.urls]
+Homepage = "https://pdf.sebansios.com"
 Source = "https://github.com/Sebansios/cjkpdfopt"
+Changelog = "https://github.com/Sebansios/cjkpdfopt/blob/main/CHANGELOG.md"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/cjkpdfopt/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cjkpdfopt"]

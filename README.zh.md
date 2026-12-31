@@ -35,7 +35,7 @@ cjkpdfopt book.pdf -l zh
 
 `-l` 后面填写文档的语言：中文为 `zh`，日文为 `ja`，韩文为 `ko`，英文为 `en`。
 
-首次运行时，程序会从 Hugging Face 下载一个用于检测页面中正文、标题和图片区域的模型（PP-DocLayoutV4，约 137 MB），只需下载一次。转换只在运行程序的电脑上进行，不会向外部发送 PDF。
+首次运行时，程序会从 Hugging Face 下载一个用于检测页面中正文、标题和图片区域的模型（PP-DocLayoutV4，约 137 MB），只需下载一次。转换只在运行程序的电脑上进行，不会向外部发送 PDF。运行模型的 ONNX Runtime 带有向 Microsoft 发送使用统计的功能，cjkpdfopt 会将其关闭。
 
 ## 设置
 
@@ -51,9 +51,12 @@ cjkpdfopt book.pdf -l zh
 | 原 PDF 的页码 | `--page-numbers keep` | `remove`（去除） |
 | 书名和章名（页眉、页脚） | `--running-heads keep` | `remove`（去除） |
 | 竖排文档的方向 | `--direction horizontal` | 保持竖排 |
+| 分析文档所用的设备 | `--device cpu` | `auto`（有 GPU 时用 GPU） |
 | 同时处理的页数 | `--jobs 2` | 3 |
 
 脚注可以放在段落之后（`after`）、屏幕底部（`bottom`）或文档末尾（`end`），也可以去除（`remove`）。页码以及页眉、页脚中的书名和章名设为 `keep` 时，会在每一屏的相同位置显示。
+
+文档分析模型在 GPU 上运行，无法使用 GPU 时改用 CPU。可以用 `--device gpu` 或 `--device cpu` 指定只用其中一种。两者的结果几乎相同：转换 69 份样本进行比较，1,228 页中有 8 页的文字位置或大小有极细微的差异，换行位置全部相同。
 
 内存不足时，请减小 `--jobs` 的值。同时处理的每一页约占用 0.7 GB 内存。
 
@@ -77,7 +80,7 @@ cjkpdfopt book.pdf -l zh
 - 幻灯片、谱系图等将文字分散布置在页面各处的文档，无法保持原来的布局。
 - 大于屏幕的表格会缩小以适应屏幕，因此文字会变小。
 - 将竖排改为横排时，拉丁字母、日文的汉文训读符号和双行小注可能仍然横倒 90 度。
-- 仅在 macOS（Apple Silicon）上测试过，未在 Windows 和 Linux 上测试。
+- 仅在 macOS（Apple Silicon）上测试过，未在 Windows 和 Linux 上测试。因此在 macOS 以外的系统上，程序会先用 GPU 和 CPU 各分析一次第一页，如果结果不同或 GPU 更慢，就使用 CPU。
 
 ## 准确度
 
@@ -90,7 +93,7 @@ cjkpdfopt book.pdf -l zh
 | 一个字被切开，分在两行 | 8 处（0.49%） |
 | 句号或右括号出现在行首，或左括号出现在行尾 | 10 处（0.61%） |
 
-在 8 核 Apple Silicon Mac 上，转换一份 350 页的扫描 PDF 约需 12 分钟。
+在 Apple M2 Mac 上使用 GPU 转换一份 350 页的扫描 PDF，用时约 6 分 30 秒。
 
 ## 开发
 

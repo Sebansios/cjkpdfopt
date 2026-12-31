@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-import os, cv2, numpy as np
+import os, sys, time, cv2, numpy as np
 
 LABELS = ['abstract','algorithm','aside_text','chart','content','display_formula','doc_title','figure_title','footer','footer_image','footnote','formula_number','header','header_image','image','inline_formula','number','paragraph_title','reference','reference_content','seal','table','text','vertical_text','vision_footnote']
 ROLE = {**{k: 'body' for k in ('abstract','content','reference','reference_content','text','vertical_text','aside_text')},
@@ -22,15 +22,69 @@ class Block:
     em: float = 0.0
     origin: str = 'model'
 
-@lru_cache(1)
-def session():
+DEVICES = ('auto', 'gpu', 'cpu')
+
+def _open(gpu):
+    """모형을 연다. GPU는 WebGPU 실행기(onnxruntime-ep-webgpu)로 부르고, 없으면 예외를 낸다."""
     import onnxruntime as ort
     from . import model
-    m = model.path()
     so = ort.SessionOptions(); so.log_severity_level = 3
-    so.add_session_config_entry('session.intra_op.allow_spinning', '0')      # 여러 쪽을 나란히 읽을 때 헛돌지 않게
-    so.intra_op_num_threads = int(os.environ.get('CJKPDFOPT_THREADS', '2'))
-    return ort.InferenceSession(str(m), so, providers=['CPUExecutionProvider'])
+    if not gpu:
+        so.add_session_config_entry('session.intra_op.allow_spinning', '0')      # 여러 쪽을 나란히 읽을 때 헛돌지 않게
+        so.intra_op_num_threads = int(os.environ.get('CJKPDFOPT_THREADS', '2'))
+        return ort.InferenceSession(str(model.path()), so, providers=['CPUExecutionProvider'])
+    so.add_provider_for_devices([_adapter()], {})
+    return ort.InferenceSession(str(model.path()), so)
+
+@lru_cache(1)
+def _adapter():
+    import onnxruntime as ort, onnxruntime_ep_webgpu as w
+    ort.set_default_logger_severity(3); sys.stderr.flush(); keep, null = os.dup(2), os.open(os.devnull, os.O_WRONLY)
+    try: os.dup2(null, 2); ort.register_execution_provider_library('cjkpdfopt.webgpu', w.get_library_path())      # 맥이 찍는 무해한 중복 경고를 감춘다
+    finally: os.dup2(keep, 2); os.close(keep); os.close(null)
+    d = [d for d in ort.get_ep_devices() if d.ep_name == w.get_ep_name() and d.device.type == ort.OrtHardwareDeviceType.GPU]
+    if not d: raise RuntimeError('no GPU found')
+    return d[0]
+
+def has_gpu():
+    try: _adapter(); return True
+    except Exception: return False
+
+def _same(a, b, size, thr=.14):
+    """두 실행 결과가 같은가. 상자의 수와 이름이 같고 자리가 쪽의 0.2% 안이면 같다고 본다."""
+    a, b = (r[0][r[0][:, 1] >= thr] for r in (a, b))
+    if len(a) != len(b): return False
+    k = lambda d: d[np.lexsort((d[:, 3].round(-1), d[:, 2].round(-1), d[:, 0]))]
+    return not len(a) or bool((k(a)[:, 0] == k(b)[:, 0]).all() and np.abs(np.sort(a[:, 2:], 0) - np.sort(b[:, 2:], 0)).max() < .002 * size)
+
+class Net:
+    """영역 모형. CJKPDFOPT_DEVICE가 auto면 GPU를 먼저 쓰고, 안 되거나 결과가 CPU와 다르면 CPU로 돌아간다."""
+    def __init__(self):
+        self.want = os.environ.get('CJKPDFOPT_DEVICE') or 'auto'; self.cpu = self.gpu = None
+        if self.want not in DEVICES: raise ValueError(f'CJKPDFOPT_DEVICE={self.want}')
+        if self.want != 'cpu':
+            try: self.gpu = _open(True)
+            except Exception:
+                if self.want == 'gpu': raise
+        self.check = self.want == 'auto' and sys.platform != 'darwin'            # 맥 밖의 GPU는 시험하지 못했으니 첫 쪽을 CPU와 맞춰 본다
+
+    def _cpu(self, x):
+        self.cpu = self.cpu or _open(False); return self.cpu.run(None, x)
+
+    def run(self, x):
+        if self.gpu is None: return self._cpu(x)
+        try: r = self.gpu.run(None, x)
+        except Exception:
+            if self.want == 'gpu': raise
+            self.gpu = None; return self._cpu(x)
+        if self.check:
+            self.check = False; t = time.time(); self.gpu.run(None, x); g = time.time() - t; self._cpu(x); t = time.time(); c = self._cpu(x)
+            if time.time() - t < g or not _same(r, c, 1 / min(x['scale_factor'][0]) * 800): self.gpu = None; return c
+            self.cpu = None
+        return r
+
+@lru_cache(1)
+def session(): return Net()
 
 def _area(b): return max(0, b[2] - b[0]) * max(0, b[3] - b[1])
 def _inter(a, b): return _area((max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])))
@@ -43,8 +97,8 @@ def infer(rgb, thr):
         f = Path(os.environ['CJKPDFOPT_CACHE']) / (hashlib.md5(rgb.tobytes() + str(thr).encode()).hexdigest() + '.npz')
         if f.exists(): z = np.load(f); return z['det'], z['prec']
     x = cv2.resize(rgb, (800, 800), interpolation=cv2.INTER_CUBIC).astype(np.float32) / 255
-    r = session().run(None, {'im_shape': np.array([[800, 800]], 'f4'), 'image': x.transpose(2, 0, 1)[None],
-                             'scale_factor': np.array([[800 / h, 800 / w]], 'f4')})
+    r = session().run({'im_shape': np.array([[800, 800]], 'f4'), 'image': x.transpose(2, 0, 1)[None],
+                       'scale_factor': np.array([[800 / h, 800 / w]], 'f4')})
     det, qid, prec = r[0], r[2][0], r[3][0]
     k = np.flatnonzero(det[:, 1] >= thr); q = qid[k]; det, prec = det[k], prec[np.ix_(q, q)]
     if f: f.parent.mkdir(parents=True, exist_ok=True); np.savez(f, det=det, prec=prec)

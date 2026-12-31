@@ -35,7 +35,7 @@ This creates `book.reflow.pdf` in the same folder. Copy that file to your device
 
 After `-l`, give the language of the document: `zh` for Chinese, `ja` for Japanese, `ko` for Korean, `en` for English.
 
-On the first run, it downloads a model that finds the body text, titles and figures on a page (PP-DocLayoutV4, about 137 MB) from Hugging Face. Conversion runs only on your computer, and your PDFs are not sent anywhere.
+On the first run, it downloads a model that finds the body text, titles and figures on a page (PP-DocLayoutV4, about 137 MB) from Hugging Face. Conversion runs only on your computer, and your PDFs are not sent anywhere. ONNX Runtime, which runs the model, can send usage statistics to Microsoft; cjkpdfopt turns this off.
 
 ## Settings
 
@@ -51,9 +51,12 @@ On the first run, it downloads a model that finds the body text, titles and figu
 | Original page numbers | `--page-numbers keep` | `remove` |
 | Book and chapter titles in the margins | `--running-heads keep` | `remove` |
 | Direction of vertical documents | `--direction horizontal` | kept vertical |
+| Device for page analysis | `--device cpu` | `auto` (the GPU if there is one) |
 | Number of pages processed at once | `--jobs 2` | 3 |
 
 Footnotes can go after the paragraph (`after`), at the bottom of the screen (`bottom`) or at the end of the document (`end`), or be left out (`remove`). With `keep`, page numbers and the book or chapter titles repeated in the margins appear on every screen, in the same position as in the source.
+
+The layout model runs on the GPU, or on the CPU if no GPU can be used. `--device gpu` or `--device cpu` restricts it to one of them. The results are almost the same either way: across 69 sample documents, 8 of 1,228 output pages had very small differences in the position or size of characters, and every line break was the same.
 
 If you run out of memory, lower `--jobs`. Each page being processed uses about 0.7 GB.
 
@@ -77,7 +80,7 @@ When the conversion ends, it checks whether any part of the source's characters 
 - Documents that place text around the page, such as slides and tree diagrams, do not keep their original layout.
 - Tables larger than the screen are scaled down to fit, so their text gets smaller.
 - When vertical text is turned horizontal, Latin letters, kanbun reading marks and notes set as two small lines within one line may stay rotated by 90 degrees.
-- It has been tested only on macOS (Apple Silicon), not on Windows or Linux.
+- It has been tested only on macOS (Apple Silicon), not on Windows or Linux. On systems other than macOS, it therefore analyzes the first page on both the GPU and the CPU, and uses the CPU if the results differ or the GPU is slower.
 
 ## Accuracy
 
@@ -90,7 +93,7 @@ I also turned 9 PDFs that contain their characters as text into images, converte
 | One character split across two lines | 8 (0.49%) |
 | A full stop or closing bracket at the start of a line, or an opening bracket at the end of one | 10 (0.61%) |
 
-Converting a 350-page scanned PDF took about 12 minutes on an 8-core Apple Silicon Mac.
+Converting a 350-page scanned PDF took about 6.5 minutes on an Apple M2 Mac, using the GPU.
 
 ## Development
 
