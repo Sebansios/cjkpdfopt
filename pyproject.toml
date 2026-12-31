@@ -1,7 +1,7 @@
 [project]
 name = "cjkpdfopt"
 version = "0.1.0"
-description = "Reflow scanned and digital CJK PDFs for e-ink readers without OCR"
+description = "Reflow scanned and digital CJK PDFs for e-readers, phones and tablets without OCR"
 requires-python = ">=3.11"
 readme = "README.md"
 license = "AGPL-3.0-only"

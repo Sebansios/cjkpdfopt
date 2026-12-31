@@ -2,7 +2,7 @@
 
 [한국어](README.md) | English | [日本語](README.ja.md) | [简体中文](README.zh.md)
 
-cjkpdfopt rearranges the body text of a PDF to fit the screen of an e-reader.
+cjkpdfopt rearranges the body text of a PDF to fit the screen of an e-reader, phone or tablet.
 
 When an A4 or A5 PDF is shown one page at a time on a 6-inch screen, the text is too small to read comfortably. cjkpdfopt cuts each character out of the page image and breaks the lines again to fit the width of the screen, so you can read without zooming or panning.
 
@@ -12,7 +12,7 @@ Inspired by [k2pdfopt](https://www.willus.com/k2pdfopt/), but uses none of its c
 
 Left: one page of the source. Right: two pages of the output. (Sample text: "I Am a Cat" by Natsume Soseki)
 
-- It converts Korean, Japanese, Chinese and English documents, including vertical text.
+- It converts Chinese, Japanese, Korean and English documents, including vertical text.
 - It converts both scanned PDFs, where each page is an image, and PDFs that contain their characters as text.
 - It does not use OCR. It moves the images of the characters, so no character is misrecognised and replaced by another, and Han characters missing from Unicode, Khitan script and Tangut script keep their original shapes.
 
@@ -25,9 +25,9 @@ pip install git+https://github.com/Sebansios/cjkpdfopt
 cjkpdfopt book.pdf -l ja
 ```
 
-This creates `book.reflow.pdf` in the same folder. Copy that file to your e-reader.
+This creates `book.reflow.pdf` in the same folder. Copy that file to your device.
 
-After `-l`, give the language of the document: `ko` for Korean, `ja` for Japanese, `zh` for Chinese, `en` for English.
+After `-l`, give the language of the document: `zh` for Chinese, `ja` for Japanese, `ko` for Korean, `en` for English.
 
 On the first run, it downloads a model that finds the body text, titles and figures on a page (PP-DocLayoutV4, about 137 MB) from Hugging Face. Conversion runs only on your computer, and your PDFs are not sent anywhere.
 
@@ -37,7 +37,7 @@ On the first run, it downloads a model that finds the body text, titles and figu
 |---|---|---|
 | Pages to convert | `--pages 10-40,55` | all pages |
 | Output file name | `-o output.pdf` | `<input>.reflow.pdf` |
-| E-reader screen | `--screen 1264x1680 --ppi 300` | 1072x1448, 300 ppi (Kindle Paperwhite, 10th generation) |
+| Device screen | `--screen 1264x1680 --ppi 300` | 1072x1448, 300 ppi (Kindle Paperwhite, 10th generation) |
 | Text size | `--font-pt 12` | 10.5 |
 | Line spacing | `--leading 1.8` | 1.62 |
 | Margin (mm) | `--margin-mm 5` | 3.2 |

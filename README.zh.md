@@ -2,7 +2,7 @@
 
 [한국어](README.md) | [English](README.en.md) | [日本語](README.ja.md) | 简体中文
 
-cjkpdfopt 是一个按照电子书阅读器的屏幕尺寸重新排列 PDF 正文的程序。
+cjkpdfopt 是一个按照电子书阅读器、手机和平板电脑的屏幕尺寸重新排列 PDF 正文的程序。
 
 在 6 英寸屏幕上整页显示 A4 或 A5 大小的 PDF 时，文字太小，不便阅读。cjkpdfopt 从页面图像中逐个切出文字，再按屏幕宽度重新换行，因此无需放大或左右拖动即可阅读。
 
@@ -12,7 +12,7 @@ cjkpdfopt 是一个按照电子书阅读器的屏幕尺寸重新排列 PDF 正�
 
 左侧是原 PDF 的一页，右侧是转换后的两页。（示例文字：夏目漱石《我是猫》日文原文）
 
-- 可转换韩文、日文、中文和英文文档，也支持竖排。
+- 可转换中文、日文、韩文和英文文档，也支持竖排。
 - 既可转换整页都是图像的扫描 PDF，也可转换文字以文本形式保存的 PDF。
 - 不使用文字识别（OCR），而是直接搬移文字的图像。因此不会因误识而变成别的字，Unicode 未收录的汉字以及契丹文、西夏文也能保持原来的字形。
 
@@ -25,9 +25,9 @@ pip install git+https://github.com/Sebansios/cjkpdfopt
 cjkpdfopt book.pdf -l zh
 ```
 
-程序会在同一文件夹中生成 `book.reflow.pdf`，将该文件放入阅读器即可。
+程序会在同一文件夹中生成 `book.reflow.pdf`，将该文件放入设备即可。
 
-`-l` 后面填写文档的语言：韩文为 `ko`，日文为 `ja`，中文为 `zh`，英文为 `en`。
+`-l` 后面填写文档的语言：中文为 `zh`，日文为 `ja`，韩文为 `ko`，英文为 `en`。
 
 首次运行时，程序会从 Hugging Face 下载一个用于检测页面中正文、标题和图片区域的模型（PP-DocLayoutV4，约 137 MB），只需下载一次。转换只在运行程序的电脑上进行，不会向外部发送 PDF。
 
@@ -37,7 +37,7 @@ cjkpdfopt book.pdf -l zh
 |---|---|---|
 | 要转换的页 | `--pages 10-40,55` | 全部 |
 | 输出文件名 | `-o output.pdf` | `原文件名.reflow.pdf` |
-| 阅读器屏幕 | `--screen 1264x1680 --ppi 300` | 1072x1448，300 ppi（Kindle Paperwhite 第 10 代） |
+| 设备屏幕 | `--screen 1264x1680 --ppi 300` | 1072x1448，300 ppi（Kindle Paperwhite 第 10 代） |
 | 字号 | `--font-pt 12` | 10.5 |
 | 行距 | `--leading 1.8` | 1.62 |
 | 页边距（mm） | `--margin-mm 5` | 3.2 |
