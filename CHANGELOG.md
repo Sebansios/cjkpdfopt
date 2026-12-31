@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may change options or output.
 
+## 0.3.0 - 2027-01-01
+
+### Added
+- Several PDF files can be converted with one command, e.g. `cjkpdfopt *.pdf -l ja -o output/`. Results of earlier runs (`*.reflow.pdf`) are skipped, and a file that cannot be converted does not stop the rest; the exit code is then 1.
+- `-o` accepts a folder. It is created if it does not exist.
+
 ## 0.2.1 - 2027-01-01
 
 ### Fixed

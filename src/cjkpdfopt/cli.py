@@ -1,5 +1,5 @@
 from __future__ import annotations
-import argparse, os, sys, time
+import argparse, glob, os, sys, time, unicodedata
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np, pymupdf, cv2
 from . import __version__, page as P, build, layout, model
@@ -52,12 +52,38 @@ def _ko():
     v = os.environ.get('LC_ALL') or os.environ.get('LC_MESSAGES') or os.environ.get('LANG') or (locale.getlocale()[0] or '')
     return v.lower().startswith('ko')
 
+def expand(names):
+    """변환할 파일과 건너뛸 파일. 여러 개를 받으면 앞서 만든 결과(*.reflow.pdf)와 되풀이된 이름은 뺀다."""
+    L = []
+    for n in names: L += [n] if os.path.exists(n) or not glob.has_magic(n) else sorted(glob.glob(n)) or [n]      # 윈도우의 셸은 *를 펼치지 않는다
+    if len(L) < 2: return L, []
+    seen = set(); F = []; skip = []
+    for n in L:
+        q = os.path.realpath(n)
+        if q in seen: continue
+        seen.add(q); (skip if n.lower().endswith('.reflow.pdf') else F).append(n)
+    return F, skip
+
+def outputs(F, output, many):
+    name = lambda f: os.path.splitext(f)[0] + '.reflow.pdf'
+    if not output: O = [name(f) for f in F]
+    elif many or os.path.isdir(output) or output.endswith(('/', os.sep)):
+        if not os.path.isdir(output) and (os.path.exists(output) or output.lower().endswith('.pdf')): raise NotADirectoryError(output)
+        O = [os.path.join(output, os.path.basename(name(f))) for f in F]
+    else: O = [output]
+    seen = set()
+    for o in O:
+        q = unicodedata.normalize('NFC', os.path.abspath(o)).casefold()
+        if q in seen: raise FileExistsError(o)
+        seen.add(q)
+    return O
+
 def main(argv=None):
     ko = _ko(); m = lambda k, e: k if ko else e
     a = argparse.ArgumentParser(prog='cjkpdfopt', description=m('PDF의 본문을 전자책 단말기, 휴대전화, 태블릿의 화면 크기에 맞춰 다시 배열한다', 'Rearrange the body text of a PDF to fit the screen of an e-reader, phone or tablet'))
     a.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
-    a.add_argument('input', help=m('원본 PDF', 'source PDF'))
-    a.add_argument('-o', '--output', help=m('결과 PDF(기본: 원본이름.reflow.pdf)', 'output PDF (default: <input>.reflow.pdf)'))
+    a.add_argument('input', nargs='+', help=m('원본 PDF 파일. 여러 개를 적으면 차례로 변환한다', 'source PDF files; several files are converted one after another'))
+    a.add_argument('-o', '--output', help=m('결과 PDF 파일의 이름(기본: 원본이름.reflow.pdf). 원본이 여러 개이면 결과를 저장할 폴더', 'output PDF file (default: <input>.reflow.pdf); with several inputs, the folder to save the results in'))
     a.add_argument('-l', '--lang', choices=['ko', 'ja', 'zh', 'en'], required=True, help=m('문서의 언어(한국어 ko, 일본어 ja, 중국어 zh, 영어 en)', 'language of the document: Korean ko, Japanese ja, Chinese zh, English en'))
     a.add_argument('--pages', help=m('쪽 범위. 예: 10-40,55', 'page ranges, e.g. 10-40,55'))
     a.add_argument('--screen', default='1072x1448', help=m('단말기 화면의 픽셀 수(기본 %(default)s)', 'screen size in pixels (default %(default)s)'))
@@ -72,18 +98,36 @@ def main(argv=None):
     a.add_argument('--device', choices=layout.DEVICES, help=m('문서 분석 모델을 돌릴 장치: GPU가 있으면 GPU(auto), GPU만(gpu), CPU만(cpu). 기본 auto', 'where to run the layout model: the GPU if there is one (auto), only the GPU, or only the CPU (default auto)'))
     a.add_argument('--jobs', type=int, default=3, help=m('동시에 처리할 쪽 수(기본 %(default)s)', 'number of pages processed at once (default %(default)s)'))
     x = a.parse_args(argv); w, h = map(int, x.screen.lower().split('x'))
-    if not os.path.isfile(x.input): a.error(m('파일이 없습니다: ', 'no such file: ') + x.input)
-    o = x.output or x.input.rsplit('.', 1)[0] + '.reflow.pdf'
-    if os.path.exists(o) and os.path.samefile(o, x.input): a.error(m('결과 파일이 원본과 같습니다. 다른 이름을 적어 주세요', 'the output file is the same as the input; choose another name'))
+    F, skip = expand(x.input)
+    for f in F:
+        if not os.path.isfile(f): a.error(m('파일이 없습니다: ', 'no such file: ') + f)
+    if not F: a.error(m('변환할 파일이 없습니다. 모두 이미 변환된 결과(*.reflow.pdf)입니다', 'nothing to convert: every file is already a result (*.reflow.pdf)'))
+    many = len(F) + len(skip) > 1
+    try: O = outputs(F, x.output, many)
+    except FileExistsError as e: a.error(m('결과 파일의 이름이 겹칩니다. 나눠서 변환해 주세요: ', 'two results would get the same name; convert them separately: ') + str(e))
+    except NotADirectoryError as e: a.error(m('원본이 여러 개이면 -o에는 폴더를 적어야 합니다: ', 'with several inputs, -o must be a folder: ') + str(e))
+    for f, o in zip(F, O):
+        if os.path.exists(o) and os.path.samefile(o, f): a.error(m('결과 파일이 원본과 같습니다. 다른 이름을 적어 주세요', 'the output file is the same as the input; choose another name'))
     if x.device: os.environ['CJKPDFOPT_DEVICE'] = x.device                       # 작업자 프로세스도 이 값을 본다
     if x.device == 'gpu' and not layout.has_gpu(): a.exit(1, m('쓸 수 있는 GPU를 찾지 못했습니다. --device cpu로 실행하세요', 'no usable GPU was found; run with --device cpu') + '\n')
     say = lambda s: print(s, file=sys.stderr, flush=True)
     try: model.path(lambda n, z: say(m('문서 분석 모델 내려받는 중', 'downloading the layout model') + f' {n >> 20}/{z >> 20}MB'))      # 작업자를 띄우기 전에 한 번만 받는다
     except Exception as e: a.exit(1, m('문서 분석 모델을 내려받지 못했습니다', 'could not fetch the layout model') + f': {e}\n{model.URL}\nCJKPDFOPT_MODEL\n')
-    dev = Device(w, h, x.ppi, x.font_pt, x.leading, x.margin_mm); t = time.time(); out = Writer(o, dev)
-    def tick(k, n):
-        if k == n or k % 10 == 0: say(m(f'{k}/{n}쪽 분석함, {time.time() - t:.0f}초', f'analyzed {k}/{n} pages, {time.time() - t:.0f}s'))
-    works, info, _, st = convert(x.input, x.lang, dev, x.pages, jobs=x.jobs, sink=out, direction=x.direction, tick=tick, footnotes=x.footnotes, page_numbers=x.page_numbers, running_heads=x.running_heads)
-    out.close(); s = time.time() - t
-    print(m(f'원본 {len(works)}쪽을 {out.n}쪽으로 바꿨습니다({s:.0f}초). {o}', f'pages: {len(works)} -> {out.n} ({s:.0f}s), {o}'))
-    print(m('빠진 글자 검사: 이상 없음' if not st['px_lost'] else f"빠진 글자 검사: 글자 부분 {st['px_text']:,}픽셀 가운데 {st['px_lost']:,}픽셀이 빠졌습니다", 'missing character check: none missing' if not st['px_lost'] else f"missing character check: {st['px_lost']:,} of {st['px_text']:,} character pixels are missing"))
+    dev = Device(w, h, x.ppi, x.font_pt, x.leading, x.margin_mm); bad = []
+    for f in skip: say(m('이미 변환된 파일이라 건너뜁니다: ', 'skipped, already a result: ') + f)
+    for o in O: os.makedirs(os.path.dirname(o) or '.', exist_ok=True)
+    def one(f, o):
+        t = time.time(); out = Writer(o, dev)
+        def tick(k, n):
+            if k == n or k % 10 == 0: say(m(f'{k}/{n}쪽 분석함, {time.time() - t:.0f}초', f'analyzed {k}/{n} pages, {time.time() - t:.0f}s'))
+        works, info, _, st = convert(f, x.lang, dev, x.pages, jobs=x.jobs, sink=out, direction=x.direction, tick=tick, footnotes=x.footnotes, page_numbers=x.page_numbers, running_heads=x.running_heads)
+        out.close(); s = time.time() - t
+        print(m(f'원본 {len(works)}쪽을 {out.n}쪽으로 바꿨습니다({s:.0f}초). {o}', f'pages: {len(works)} -> {out.n} ({s:.0f}s), {o}'))
+        print(m('빠진 글자 검사: 이상 없음' if not st['px_lost'] else f"빠진 글자 검사: 글자 부분 {st['px_text']:,}픽셀 가운데 {st['px_lost']:,}픽셀이 빠졌습니다", 'missing character check: none missing' if not st['px_lost'] else f"missing character check: {st['px_lost']:,} of {st['px_text']:,} character pixels are missing"), flush=True)
+    for k, (f, o) in enumerate(zip(F, O), 1):
+        if not many: one(f, o); break
+        say(f'({k}/{len(F)}) {f}')
+        try: one(f, o)
+        except Exception as e: bad.append(f); say(m('변환하지 못했습니다: ', 'failed: ') + f'{type(e).__name__}: {e}')      # 한 파일이 잘못돼도 나머지는 변환한다
+    if many: print(m(f'파일 {len(F)}개 가운데 {len(F) - len(bad)}개를 변환했습니다', f'converted {len(F) - len(bad)} of {len(F)} files'))
+    if bad: print(m('변환하지 못한 파일:', 'failed files:'), *bad, sep='\n  '); sys.exit(1)

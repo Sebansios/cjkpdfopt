@@ -35,6 +35,14 @@ This creates `book.reflow.pdf` in the same folder. Copy that file to your device
 
 After `-l`, give the language of the document: `zh` for Chinese, `ja` for Japanese, `ko` for Korean, `en` for English.
 
+You can also convert several PDF files at once. This command converts every PDF file in the current folder, one after another, and saves the results in the `output` folder:
+
+```sh
+cjkpdfopt *.pdf -l ja -o output/
+```
+
+The language and settings apply to every file, so convert documents in different languages separately. Without `-o`, each result is saved in the same folder as its source. Files whose names end in `.reflow.pdf` are treated as already converted and skipped. If a file cannot be converted, the rest are still converted, and the names of the failed files are listed at the end.
+
 On the first run, it downloads a model that finds the body text, titles and figures on a page (PP-DocLayoutV4, about 137 MB) from Hugging Face. Conversion runs only on your computer, and your PDFs are not sent anywhere. ONNX Runtime, which runs the model, can send usage statistics to Microsoft; cjkpdfopt turns this off.
 
 ## Settings
@@ -43,6 +51,7 @@ On the first run, it downloads a model that finds the body text, titles and figu
 |---|---|---|
 | Pages to convert | `--pages 10-40,55` | all pages |
 | Output file name | `-o output.pdf` | `<input>.reflow.pdf` |
+| Output folder | `-o output/` | same folder as the source |
 | Device screen | `--screen 1264x1680 --ppi 300` | 1072x1448, 300 ppi (Kindle Paperwhite, 10th generation) |
 | Text size | `--font-pt 12` | 10.5 |
 | Line spacing | `--leading 1.8` | 1.62 |

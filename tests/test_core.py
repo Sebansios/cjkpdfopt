@@ -203,3 +203,28 @@ def test_word_gap_threshold_sits_between_two_groups():
     r = np.random.default_rng(1); x = np.r_[r.normal(.62, .03, 300), r.normal(1.02, .04, 120)]
     assert .7 < T.valley(x, .2, 1.3) < .92
     assert T.valley(r.normal(.6, .02, 400), .2, 1.3) is None
+
+def test_batch_skips_results_and_repeats(tmp_path):
+    for n in ('a.pdf', 'b.pdf', 'a.reflow.pdf'): (tmp_path / n).write_bytes(b'')
+    f = lambda n: str(tmp_path / n)
+    assert cli.expand([f('*.pdf')]) == ([f('a.pdf'), f('b.pdf')], [f('a.reflow.pdf')])
+    assert cli.expand([f('a.pdf'), f('a.pdf'), f('b.pdf')]) == ([f('a.pdf'), f('b.pdf')], [])
+    assert cli.expand([f('a.reflow.pdf')]) == ([f('a.reflow.pdf')], [])                 # 하나만 적으면 그대로 변환한다
+    assert cli.expand([f('none*.pdf')]) == ([f('none*.pdf')], [])
+
+def test_batch_output_names(tmp_path):
+    assert cli.outputs(['x/a.pdf', 'y/b.pdf'], None, True) == ['x/a.reflow.pdf', 'y/b.reflow.pdf']
+    assert cli.outputs(['x/a.pdf', 'y/b.pdf'], 'out', True) == [os.path.join('out', 'a.reflow.pdf'), os.path.join('out', 'b.reflow.pdf')]
+    assert cli.outputs(['x/a.pdf'], 'c.pdf', False) == ['c.pdf']
+    assert cli.outputs(['x/a.pdf'], str(tmp_path), False) == [str(tmp_path / 'a.reflow.pdf')]
+    with pytest.raises(FileExistsError): cli.outputs(['x/a.pdf', 'y/a.pdf'], 'out', True)
+    with pytest.raises(NotADirectoryError): cli.outputs(['x/a.pdf', 'y/b.pdf'], 'c.pdf', True)
+
+def test_batch_goes_on_after_a_broken_file(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv('LC_ALL', 'en_US.UTF-8')
+    src = pdf(tmp_path, KO, 'korea', n=2); a, b, c = (tmp_path / n for n in ('1.pdf', '2.pdf', '3.pdf'))
+    a.write_bytes(Path(src).read_bytes()); b.write_bytes(b'not a pdf'); c.write_bytes(Path(src).read_bytes()); out = tmp_path / 'out'
+    with pytest.raises(SystemExit) as e: cli.main([str(a), str(b), str(c), '-l', 'ko', '-o', str(out), '--jobs', '1'])
+    assert e.value.code == 1 and sorted(p.name for p in out.iterdir()) == ['1.reflow.pdf', '3.reflow.pdf']
+    t = capsys.readouterr().out; assert 'converted 2 of 3 files' in t and str(b) in t
+    cli.main([str(a), str(c), '-l', 'ko', '--jobs', '1']); assert 'converted 2 of 2 files' in capsys.readouterr().out

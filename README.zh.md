@@ -35,6 +35,14 @@ cjkpdfopt book.pdf -l zh
 
 `-l` 后面填写文档的语言：中文为 `zh`，日文为 `ja`，韩文为 `ko`，英文为 `en`。
 
+也可以一次转换多个 PDF 文件。以下命令会依次转换当前文件夹中的所有 PDF 文件，并将结果保存到 `output` 文件夹：
+
+```sh
+cjkpdfopt *.pdf -l zh -o output/
+```
+
+语言和设置对所有文件统一生效，因此不同语言的文档请分开转换。不指定 `-o` 时，结果保存在原文件所在的文件夹中。文件名以 `.reflow.pdf` 结尾的文件视为已转换，会被跳过。如果某个文件无法转换，程序仍会继续转换其余文件，并在最后列出转换失败的文件名。
+
 首次运行时，程序会从 Hugging Face 下载一个用于检测页面中正文、标题和图片区域的模型（PP-DocLayoutV4，约 137 MB），只需下载一次。转换只在运行程序的电脑上进行，不会向外部发送 PDF。运行模型的 ONNX Runtime 带有向 Microsoft 发送使用统计的功能，cjkpdfopt 会将其关闭。
 
 ## 设置
@@ -43,6 +51,7 @@ cjkpdfopt book.pdf -l zh
 |---|---|---|
 | 要转换的页 | `--pages 10-40,55` | 全部 |
 | 输出文件名 | `-o output.pdf` | `原文件名.reflow.pdf` |
+| 输出文件夹 | `-o output/` | 原文件所在的文件夹 |
 | 设备屏幕 | `--screen 1264x1680 --ppi 300` | 1072x1448，300 ppi（Kindle Paperwhite 第 10 代） |
 | 字号 | `--font-pt 12` | 10.5 |
 | 行距 | `--leading 1.8` | 1.62 |
