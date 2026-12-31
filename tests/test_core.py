@@ -162,3 +162,44 @@ def test_result_does_not_depend_on_jobs(tmp_path):
 
 def test_runtime_telemetry_is_off():
     assert os.environ['ORT_DISABLE_TELEMETRY'] == '1'
+
+def test_faint_dots_survive_only_next_to_letters():
+    g = np.full((800, 800), 255, np.uint8)
+    for y in range(60, 740, 60):
+        for x in range(60, 700, 44): g[y:y + 34, x:x + 5] = 20; g[y:y + 5, x:x + 34] = 20; g[y + 29:y + 34, x:x + 34] = 20
+    g[97:100, 80:83] = 180                                       # 루비의 탁점만큼 작고 흐린 점
+    assert P.binarize(g)[96:101, 78:85].any()
+    r = np.random.default_rng(0); n = g.copy()
+    for x, y in r.integers(5, 790, (600, 2)):
+        if (n[y - 3:y + 6, x - 3:x + 6] == 255).all(): n[y:y + 3, x:x + 3] = 180
+    assert not (P.binarize(n) & (n == 180))[740:, :].any()       # 잡티가 깔린 종이
+
+def _ruby(dakuten_y):
+    ink = np.zeros((200, 260), bool)
+    for y in (10, 110):
+        for x in range(10, 210, 50): ink[y:y + 40, x:x + 40] = True
+    ink[86:102, 52:68] = True                                     # 두 칸 사이에 걸친 루비 한 글자
+    ink[86:102, 130:142] = True; ink[dakuten_y:dakuten_y + 4, 143:146] = True
+    cells = lambda: [T.Cell(x, x + 40, x - 5, x + 45) for x in range(10, 210, 50)]
+    L = [T.Line(0, 80, 10, 50, 10, 200, 40.0), T.Line(80, 200, 110, 150, 10, 200, 40.0)]
+    for l in L: l.cells = cells()
+    from types import SimpleNamespace
+    return ink, SimpleNamespace(em=40.0, lines=L)
+
+def test_ruby_is_not_cut_between_cells_or_lines():
+    ink, b = _ruby(84); mv, gone = build.ruby_moves(ink, b)
+    assert (1, 1) in mv or (1, 0) in mv
+    assert gone[86:102, 52:68].all() and not gone[110:150].any() and not gone[:50].any()
+    ink, b = _ruby(79); mv, gone = build.ruby_moves(ink, b)     # 줄 경계 위로 넘어간 탁점
+    assert gone[79:83, 143:146].all() and any(k[0] == 1 and min(y for _, _, y in v) == 79 for k, v in mv.items())
+
+def test_comma_merged_into_the_last_letter_is_seen():
+    im = np.full((40, 48), 255, np.uint8); im[2:38, 2:36] = 0
+    assert not build._dotted(im, 40)
+    im[32:39, 41:45] = 0
+    assert build._dotted(im, 40)
+
+def test_word_gap_threshold_sits_between_two_groups():
+    r = np.random.default_rng(1); x = np.r_[r.normal(.62, .03, 300), r.normal(1.02, .04, 120)]
+    assert .7 < T.valley(x, .2, 1.3) < .92
+    assert T.valley(r.normal(.6, .02, 400), .2, 1.3) is None

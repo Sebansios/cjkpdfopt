@@ -86,7 +86,7 @@ When the conversion ends, it checks whether any part of the source's characters 
 
 I converted 14 documents that had not been used in development up to that point, and checked the first 8 pages of each output by eye. Ten could be read without trouble. Four had places where characters were split or the layout was broken, but the content was still readable.
 
-I also turned 9 PDFs that contain their characters as text into images, converted them, and compared the 1,628 new line breaks with the original text. These 9 documents were used in development and have no scanning noise, so real scanned PDFs may have more errors.
+I also turned 9 PDFs that contain their characters as text into images, converted them, and compared the 1,633 new line breaks with the original text. These 9 documents were used in development and have no scanning noise, so real scanned PDFs may have more errors.
 
 | Error | Count |
 |---|---|

@@ -307,6 +307,13 @@ def analyze(works, lang, jobs=1):
                 if s > best: best, thr = s, e[k]
         thr = float(np.clip(thr, .15, .32))
     elif lang in ('ja', 'zh'): thr = 9.0
+    far, wide = None, 0.0                                        # 한글 낱말 사이의 문턱과, 자간이 보통보다 넓은 만큼
+    if lang == 'ko':
+        z = [(c.gap, f) for w in works for b in w.blocks if b.role == 'body' for l in b.lines for p, c in zip(l.cells, l.cells[1:]) if (f := T.pitch(p, c, l.em)) is not None]
+        if z:
+            z = np.array(z); far, near_ = T.valley(z[:, 1], .2, 1.3), T.valley(z[:, 0], -.05, .95)
+            if near_ is not None: thr = float(np.clip(near_, .15, .5))
+            if far is not None: wide = float(np.clip(np.median(z[z[:, 1] <= far, 0]) - .11, 0, .2))
     ends = []
     for w in works:
         for b in w.blocks:
@@ -314,7 +321,9 @@ def analyze(works, lang, jobs=1):
             for l in b.lines:
                 digital = any(c.text for c in l.cells)
                 if not digital:
-                    for c in l.cells[1:]: c.space = c.gap > thr
+                    for p, c in zip(l.cells, l.cells[1:]):
+                        f = T.pitch(p, c, l.em) if far is not None else None
+                        c.space = c.gap > thr if f is None else f > far
                     T.mark_latin(l, ink, .2 if lang in ('ja', 'zh') else thr)
                     if lang == 'en':
                         for c in l.cells: c.brk = c.space
@@ -324,7 +333,7 @@ def analyze(works, lang, jobs=1):
                 else: ends.append(bool(l.end_space))
     for w in works: _same_size(w)
     f = float(np.mean(ends)) if ends else 0
-    return dict(vertical=v, width=ww, space_thr=thr, end_space=f if .1 < f < .95 else None, split=_splits(works, f if len(ends) > 20 else None) if lang == 'ko' else False)
+    return dict(vertical=v, width=ww, space_thr=thr, wide=wide, end_space=f if .1 < f < .95 else None, split=_splits(works, f if len(ends) > 20 else None) if lang == 'ko' else False)
 
 def _same_size(w):
     """괄호나 낫표가 많은 짧은 문단은 줄 높이가 부풀어 글이 커 보인다. 글자 키가 본문과 같으면 같은 크기로 본다."""
@@ -423,6 +432,31 @@ def side_marks(big, l, s, em):
             out.append(((x0 + x1) / 2, cy, g if keep else np.rot90(g, -1)))
     return out
 
+def ruby_moves(ink, b):
+    """줄이나 칸의 경계에 걸려 갈라질 루비를 글자째 떼어 제 칸에 붙인다. {(줄, 칸): [(잉크 지도, x0, y0)]}와 떼어 낸 잉크."""
+    e = b.em; n, lab, st, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8), connectivity=8); out = {}; gone = np.zeros(ink.shape, bool)
+    X0, Y0 = st[:, 0], st[:, 1]; X1, Y1 = X0 + st[:, 2], Y0 + st[:, 3]; cy = (Y0 + Y1) / 2; ok = np.maximum(st[:, 2], st[:, 3]) < .62 * e; ok[0] = False
+    for q, l in enumerate(b.lines):
+        cs = l.cells; top = b.lines[q - 1].b1 if q else 0
+        if not cs or any(c.box for c in cs): continue
+        z = np.flatnonzero(ok & (cy > top) & (cy < l.b0) & (Y1 <= l.b0 + .1 * e))
+        near = {k for k in z if l.b0 - Y1[k] < Y0[k] - top or not q}; more = True
+        while more:                                          # 탁점처럼 앞줄에 더 가까운 점도 제 글자에 바싹 붙어 있으면 함께 간다
+            add = {k for k in z if k not in near and any(st[j, 4] > st[k, 4] and max(X0[j] - X1[k], X0[k] - X1[j], 0) + max(Y0[j] - Y1[k], Y0[k] - Y1[j], 0) < .1 * e for j in near)}
+            near |= add; more = bool(add)
+        if not near: continue
+        ks = np.array(sorted(near)); a, d = Y0[ks].min(), Y1[ks].max(); m = np.isin(lab[a:d], ks); hh = d - a
+        if not .2 * e < hh < .75 * e: continue
+        R = [(int(i), int(j)) for i, j in T.runs(m.any(0))]
+        for i, j in T._groups_dp(R, min(.6 * e, max(.3 * e, hh)), .95):
+            x0, x1 = R[i][0], R[j - 1][1]; mid = (x0 + x1) / 2
+            k = next((k for k, c in enumerate(cs) if c.cut0 <= mid < c.cut1), None)
+            if k is None: continue
+            y = np.flatnonzero(m[:, x0:x1].any(1)) + a
+            if y[0] >= l.y0 and x0 >= cs[k].cut0 and x1 <= cs[k].cut1: continue
+            u = m[y[0] - a:y[-1] + 1 - a, x0:x1]; out.setdefault((q, k), []).append((u, x0, int(y[0]))); gone[y[0]:y[-1] + 1, x0:x1] |= u
+    return out, gone
+
 def upright(big, l, c, s, em, mid, marks, centred):
     """세로쓰기 글틀의 칸 하나를 가로쓰기 칸으로 바꾼다. 조각, 칸 폭, 왼쪽 여백, 위, 아래를 돌려준다."""
     x0, x1 = int(round(c.cut0 * s)), int(round(c.cut1 * s)); y0, y1 = int(max(0, l.b0 * s - 1)), int(min(big.shape[0], l.b1 * s + 1))
@@ -457,8 +491,18 @@ def turn_gap(p, c):
 
 NOTES = ('after', 'bottom', 'end', 'remove'); KEEP = ('remove', 'keep')
 
+def _dotted(im, em):
+    """줄 끝의 쉼표나 마침표가 앞 글자와 한 칸에 묶였는지 본다. 오른쪽 아래에 따로 떨어진 작은 점이 있으면 참."""
+    k = im < 150; xs = np.flatnonzero(k.any(0))
+    if len(xs) < 2: return False
+    j = np.flatnonzero(np.diff(xs) > 1)
+    if not len(j) or xs[-1] - xs[0] < .8 * em: return False
+    a = xs[j[-1] + 1]; ys = np.flatnonzero(k[:, a:].any(1)); al = np.flatnonzero(k.any(1))
+    return bool(xs[-1] - a < .28 * em and ys[-1] - ys[0] < .4 * em and ys[0] > al[0] + .55 * (al[-1] - al[0]))
+
 def compose(works, info, dev: Device, lang, sink=None, direction='keep', footnotes='after', page_numbers='remove', running_heads='remove'):
     """footnotes: after 문단 뒤, bottom 화면 아래, end 문서 끝, remove 빼기. page_numbers, running_heads: keep이면 원본에서 있던 가장자리에 화면마다 붙인다."""
+    wide = info.get('wide', 0.0)
     for x, ok in ((direction, ('keep', 'horizontal')), (footnotes, NOTES), (page_numbers, KEEP), (running_heads, KEEP)):
         if x not in ok: raise ValueError(f'{x!r} not in {ok}')
     if footnotes == 'remove':
@@ -523,6 +567,11 @@ def compose(works, info, dev: Device, lang, sink=None, direction='keep', footnot
             g = _rot(b.gray_z.get(), b.vertical).copy()
             h0, w0 = g.shape; tall = [c for l in b.lines for c in l.cells if c.box]; g1 = g.copy() if tall else g
             for c in tall: g[max(0, c.box[0]):c.box[1], int(c.x0):int(c.x1)] = 255
+            moves = {}
+            if lang == 'ja' and not turn:
+                inkr = _rot(b.ink_z.get(), b.vertical); moves, gone = ruby_moves(inkr, b)
+                if moves:
+                    K5 = np.ones((5, 5), np.uint8); g0 = g; g = g.copy(); g[(cv2.dilate(gone.astype(np.uint8), K5) > 0) & ~(cv2.dilate((inkr & ~gone).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)] = 255
             big = cv2.resize(g, (max(1, round(w0 * s)), max(1, round(h0 * s))), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)
             ox = R[i][4]; L, Rr = cols[i][0] - ox, cols[i][1] - ox
             bl, br = min(l.x0 for l in b.lines), max(l.x1 for l in b.lines); e = b.em
@@ -576,13 +625,24 @@ def compose(works, info, dev: Device, lang, sink=None, direction='keep', footnot
                         if c.box: z = g1[max(0, c.box[0]):c.box[1], max(0, int(c.cut0)):int(c.cut1)]; im = cv2.resize(z, (max(1, int(z.shape[1] * s)), max(1, int(z.shape[0] * s))), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)
                         if cs < 1 and im.size: im = cv2.resize(im, (max(1, int(im.shape[1] * cs)), max(1, int(im.shape[0] * cs))), interpolation=cv2.INTER_AREA)
                         ys = np.flatnonzero((im < 225).any(1)); xs = np.flatnonzero((im < 225).any(0))
+                        if not len(ys): ys = np.flatnonzero((im < 252).any(1)); xs = np.flatnonzero((im < 252).any(0))      # 아주 흐린 점
                         if not len(ys): stats['empty'] += 1; continue
                         if turn and c.box: im = np.rot90(im, -1); ys = np.flatnonzero((im < 225).any(1)); xs = np.flatnonzero((im < 225).any(0))
-                        c.used = True
+                        c.used = True; xm = None
                         t0, t1 = max(0, ys[0] - 1), min(im.shape[0], ys[-1] + 2); u0, u1 = max(0, xs[0] - 1), min(im.shape[1], xs[-1] + 2)
                         cy = (a * (c.x0 + c.x1) / 2 + bb) * s - y0 if not c.box else im.shape[0] / 2
+                        for u, mx, my in moves.get((b.lines.index(l), l.cells.index(c)), ()):
+                            u = np.pad(u, 2); z = np.full(u.shape, 255, np.uint8); ya, xa = max(0, 2 - my), max(0, 2 - mx); v_ = g0[max(0, my - 2):my - 2 + u.shape[0], max(0, mx - 2):mx - 2 + u.shape[1]]
+                            z[ya:ya + v_.shape[0], xa:xa + v_.shape[1]] = v_; z[cv2.dilate(u.astype(np.uint8), K5) == 0] = 255
+                            z = cv2.resize(z, (max(1, round(z.shape[1] * s)), max(1, round(z.shape[0] * s))), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)
+                            px, py = round((mx - 2) * s) - max(0, cx0), round((my - 2) * s) - y0
+                            q0, q1, q2, q3 = max(0, -py), max(0, py + z.shape[0] - im.shape[0]), max(0, -px), max(0, px + z.shape[1] - im.shape[1])
+                            im = np.pad(im, ((q0, q1), (q2, q3)), constant_values=255); cx0 = max(0, cx0) - q2; y0 -= q0; cy += q0; xs = xs + q2; xm = xm + q2 if xm is not None else xs
+                            v_ = im[py + q0:py + q0 + z.shape[0], px + q2:px + q2 + z.shape[1]]; np.minimum(v_, z, out=v_)
+                            ys = np.flatnonzero((im < 225).any(1)); xs = np.flatnonzero((im < 225).any(0)); t0, t1 = max(0, ys[0] - 1), min(im.shape[0], ys[-1] + 2); u0, u1 = max(0, xs[0] - 1), min(im.shape[1], xs[-1] + 2)
+                        if xm is None: xm = xs
                         gap = min(c.gap, 1.25) if c.gap > 1 or c.space else min(c.gap, .62)
-                        if c.space and lang in ('ko', 'en'): gap = float(np.clip(gap, .22, .42 if lang == 'ko' else .34))
+                        if c.space and lang in ('ko', 'en'): gap = float(np.clip(gap, .22 + wide, .42 + wide + (.15 if b.role == 'title' else 0) if lang == 'ko' else .34))
                         sp, br_, so = c.space, c.brk, getattr(c, 'soft', False)
                         if turn and not c.box:
                             U = upright(big, l, c, s, tem, cy + y0, [z for z in side if c.cut0 * s <= z[0] < c.cut1 * s], centred)
@@ -596,10 +656,11 @@ def compose(works, info, dev: Device, lang, sink=None, direction='keep', footnot
                             lat = l.latin or ls[q - 1].latin or bool(pt and c.text and not T.is_cjk(pt) and not T.is_cjk(c.text[0]))
                             if pt in ('-', '\u2010', '\xad') and c.text and lat and hyphen(ls[q - 1], l, words): gl[-1].hide = True
                             if lang == 'ko' or lang == 'en' or lat:
+                                stop = gl[-1].src[3].kind == M.STOP or lang == 'ko' and _dotted(gl[-1].img, tem)
                                 es = ls[q - 1].end_space if info['end_space'] is not None else None
                                 sp = True if es is None else bool(es) or lat
-                                if es is None and info['split'] and not c.text and not lat and not (gl[-1].src[3].kind == M.STOP or gl[-1].src[3].kind == c.kind == M.LATIN): sp = False      # 낱말 경계인지 알 수 없는 자리는 반쯤만 띄운다
-                                gap = .28 if sp else .13 if info['split'] and es is None else .06; so = not sp
+                                if es is None and info['split'] and not c.text and not lat and not (stop or gl[-1].src[3].kind == c.kind == M.LATIN): sp = False      # 낱말 경계인지 알 수 없는 자리는 반쯤만 띄운다
+                                gap = wide + (.42 if sp and lang == 'ko' and stop else .28 if sp else .13 if info['split'] and es is None else .06); so = not sp
                                 if pt and pt in '-‐': sp, gap = False, .03
                             else: gap = .07
                             if turn: gap = turn_gap(ls[q - 1].cells[-1], T.Cell(0, 0, 0, 0, kind=c.kind)); br_ = not (c.kind in NOSTART or ls[q - 1].cells[-1].kind == M.OPEN)
@@ -608,7 +669,7 @@ def compose(works, info, dev: Device, lang, sink=None, direction='keep', footnot
                             pc = l.cells[n - 1]
                             if c.gap < .3 and min(c.x1 - c.x0, pc.x1 - pc.x0) < .5 * l.em and M.OTHER == c.kind == pc.kind: br_ = False
                         if turn and not c.box: gl.append(Glyph(U[0], U[1], U[2], U[3], U[4], gap * tem, sp, br_, so, (w.index, i, l, c), c.text)); continue
-                        gl.append(Glyph(im[t0:t1, u0:u1], float(xs[-1] - xs[0] + 1), float(xs[0] - u0), float(cy - t0), float(t1 - cy), gap * tem, sp, br_, so,
+                        gl.append(Glyph(im[t0:t1, u0:u1], float(xm[-1] - xm[0] + 1), float(xm[0] - u0), float(cy - t0), float(t1 - cy), gap * tem, sp, br_, so,
                                         (w.index, i, l, c), c.text))
                 if not gl: continue
                 al = align
@@ -630,7 +691,7 @@ def compose(works, info, dev: Device, lang, sink=None, direction='keep', footnot
                 if b.role == 'body':
                     if k == 0 and openp and not (near(openp['b'], b, w) and R[i][2] - openp['edge'][0] > openp['edge'][1]) and not (near(openp['b'], b, w) and gap and gap > .4 * pitch) and openp['p'].last_full and (openp['ind'] or not near(openp['b'], b, w)) and openp['v'] == bv and openp['p'].role == 'body' and first <= .3 * tem and abs(tem - openp['p'].em) < 1 and align != 'center' and abs(left - openp['p'].left) < .8 * tem:
                         pp = openp['p']; g0 = gl[0]; pt = pp.glyphs[-1].text[-1:]
-                        g0.gap = (.28 if lang in ('ko', 'en') else .07) * tem; g0.space = lang in ('ko', 'en'); g0.brk = not (g0.text and g0.text[0] in T.NO_START); g0.soft = False
+                        g0.gap = (.28 + wide if lang in ('ko', 'en') else .07) * tem; g0.space = lang in ('ko', 'en'); g0.brk = not (g0.text and g0.text[0] in T.NO_START); g0.soft = False
                         if turn: g0.gap = turn_gap(T.Cell(0, 0, 0, 0, kind=pp.tail), T.Cell(0, 0, 0, 0, kind=ls[0].cells[0].kind)) * tem
                         pp.tail = P.tail
                         if pt == '-': g0.gap = .03 * tem; g0.space = False

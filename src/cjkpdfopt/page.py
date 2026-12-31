@@ -59,8 +59,11 @@ def binarize(gray):
         weak = ~has & (s2[:, 4] >= max(12, .02 * em * em)) & (np.maximum(s2[:, 2], s2[:, 3]) < 1.3 * em) & (mn < 215); weak[0] = False
         c = np.clip(((s2[:, :2] + s2[:, 2:4] / 2) / f).astype(int), 0, [d.shape[1] - 1, d.shape[0] - 1]); dist = d[c[:, 1], c[:, 0]]
         near = weak & (dist < .75 * em); far = weak & (dist > 1.5 * em); an, af = max(1, (d < .75 * em).sum()), max(1, (d > 1.5 * em).sum())
-        if far.sum() <= 3 or far.sum() / af < .25 * near.sum() / an: return base | near[l2]
-        binarize.faint = int(s2[near, 4].sum())
+        # 루비의 탁점처럼 작고 흐린 점. 글자에 바싹 붙어 있고, 빈 자리에는 그런 점이 훨씬 드물 때만 살린다
+        dot = ~has & ~weak & (s2[:, 4] >= 6) & (np.maximum(s2[:, 2], s2[:, 3]) < .45 * em) & (mn < 185); dot[0] = False
+        dn = dot & (dist < .25 * em); df = dot & (dist > 1.5 * em); dn &= df.sum() / af < .05 * dn.sum() / max(1, (d < .25 * em).sum())
+        if far.sum() <= 3 or far.sum() / af < .25 * near.sum() / an: return base | near[l2] | dn[l2]
+        binarize.faint = int(s2[near, 4].sum()); return base | dn[l2]
     return keep[lab]
 binarize.faint = 0
 

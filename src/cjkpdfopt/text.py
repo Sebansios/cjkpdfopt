@@ -86,12 +86,23 @@ def find_lines(ink, em0=None, tol=(.6, 1.45)):
     main = [b - a >= .62 * em for a, b in out]
     if not any(main): main = [True] * len(out)
     bands = [dict(y0=a, y1=b, b0=a, b1=b) for (a, b), m in zip(out, main) if m]
-    for (a, b), m in zip(out, main):
+    # 루비에서 떨어진 탁점처럼 잘게 갈린 띠는, 본줄보다 서로 더 가까우면 한 덩이로 보고 같은 줄에 붙인다
+    grp = [[a, b] for a, b in out]
+    for i in range(len(out) - 1):
+        if main[i] or main[i + 1]: continue
+        g = out[i + 1][0] - out[i][1]; lo = grp[i][0] - out[i - 1][1] if i and grp[i][0] == out[i][0] else 1e9
+        hi = out[i + 2][0] - out[i + 1][1] if i + 2 < len(out) else 1e9
+        if g <= .12 * em and (g < lo or g < hi) and out[i + 1][1] - grp[i][0] < .62 * em:
+            u = grp[i][0]
+            for k in range(i + 1, -1, -1):
+                if out[k][0] < u: break
+                grp[k] = [u, out[i + 1][1]]
+    for (a0, b0), (a, b), m in zip(out, grp, main):
         if m: continue
         below = min((q for q in bands if q['b0'] >= b - 1), key=lambda q: q['b0'], default=None)
         above = max((q for q in bands if q['b1'] <= a + 1), key=lambda q: q['b1'], default=None)
         gb = below['b0'] - b if below else 1e9; ga = a - above['b1'] if above else 1e9
-        if min(ga, gb) > (.22 if b - a > .38 * em else .55) * em:     # 소문자만 있는 로마자 줄은 낮아도 제 줄이다
+        if min(ga, gb) > (.22 if b0 - a0 > .38 * em else .55) * em:     # 소문자만 있는 로마자 줄은 낮아도 제 줄이다
             bands.append(dict(y0=a, y1=b, b0=a, b1=b)); bands.sort(key=lambda q: q['b0']); continue
         if gb <= ga: below['y0'] = min(below['y0'], a)
         else: above['y1'] = max(above['y1'], b)
@@ -319,6 +330,24 @@ def classify(line, base, geo, vertical):
         if vertical and w < .2 and h > .74 and abs(mid) < .1 and K[i] in (M.LATIN, M.BAR, M.OPEN, M.CLOSE) and not (L and R): K[i] = M.OTHER      # 一
         if vertical and K[i] == M.OTHER and max(w, h) < .42 and mid < -.12: K[i] = M.STOP
         c.kind = int(K[i]); c.sure = bool(P[i, K[i]] > .6); c.pn = float(P[i, [M.CLOSE, M.STOP, M.DOT, M.SMALL, M.BAR]].sum()); c.po = float(P[i, M.OPEN])
+
+def valley(x, lo, hi, bw=.02):
+    """붙은 사이와 띄운 사이, 두 무리의 가운데에서 가장 성긴 자리. 두 무리로 갈리지 않으면 None."""
+    x = np.sort(x[(x > lo) & (x < hi)]); n = len(x)
+    if n < 60: return None
+    c = np.cumsum(x); k = np.arange(1, n); j = int(np.argmax(k * (n - k) * (c[:-1] / k - (c[-1] - c[:-1]) / (n - k)) ** 2)) + 1
+    a, b = np.median(x[:j]), np.median(x[j:])
+    if b - a < .12: return None
+    t = np.linspace(a, b, 81); den = sum(np.exp(-.5 * ((t[:, None] - q[None]) / bw) ** 2).sum(1) for q in np.array_split(x, n // 4000 + 1))
+    m = den <= den.min() + .35; p = q = int(np.argmin(den))
+    while p and m[p - 1]: p -= 1
+    while q < 80 and m[q + 1]: q += 1
+    return float(t[p] + t[q]) / 2
+
+def pitch(p, c, em):
+    """이웃한 두 칸이 떨어진 정도. 한글은 글자 자리의 너비가 고르고 획의 너비가 들쭉날쭉해서 빈틈에 가운데 사이의 거리를 섞어 본다. 온전한 글자끼리가 아니면 None."""
+    w = p.x1 - p.x0, c.x1 - c.x0
+    return .5 * c.gap + .25 * (c.x0 + c.x1 - p.x0 - p.x1) / em if min(w) > .55 * em and max(w) < 1.15 * em else None
 
 def mark_latin(line: Line, ink, thr):
     """낱말 사이가 뜬 구간 안에서 좁은 획 묶음만 이어지면 로마자로 보고 안 가른다."""
