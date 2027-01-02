@@ -15,7 +15,7 @@ def one(f):
         cv2.putText(im,f'{Path(f).stem} dig={p.digital} a={p.angle:.2f}',(5,20),0,.55,(255,0,0),2);T.append(im)
     return np.hstack(T)
 if __name__=='__main__':
-    fs=sorted(Path('corpus/'+sys.argv[1]).glob('*.pdf'))
+    fs=sorted(Path('corpus/'+sys.argv[1]).glob('[!.]*.pdf'))
     with ProcessPoolExecutor(3) as p: R=list(p.map(one,fs))
     Path('out/ov').mkdir(parents=True,exist_ok=True)
     for k in range(0,len(R),3):

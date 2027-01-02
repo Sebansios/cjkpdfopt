@@ -78,6 +78,9 @@ If you run out of memory, lower `--jobs`. Each page being processed uses about 0
 - Tables, figures and formulas set on their own lines are kept whole, each as one image.
 - Tilted scans are straightened, and background stains and the shadow along the binding are removed. Some may remain.
 - Lines are broken so that a full stop or closing bracket does not start a line.
+- Underlines and side lines (wavy, double and dotted ones too), emphasis dots and ruby stay with their characters when lines are broken again.
+- Text made of short lines, such as tables of contents, examples and verse, keeps its line breaks. In dictionaries and indexes, each entry starts on a new line.
+- In documents from Taiwan and Hong Kong, where punctuation sits in the centre of its square, it stays there.
 
 When the conversion ends, it checks whether any part of the source's characters is missing from the output and tells you. It cannot detect body text that it mistook for a running head or a figure.
 
@@ -87,20 +90,23 @@ When the conversion ends, it checks whether any part of the source's characters 
 - You cannot search or copy text in the output PDF. It has no table of contents either.
 - In scanned Korean documents, spacing may be wrong where a line ended in the source. The image alone does not show whether that point is between two words or inside one.
 - Documents that place text around the page, such as slides and tree diagrams, do not keep their original layout.
+- Tables without vertical rules may be mistaken for body text, which mixes up their cells.
+- Emphasis dots and side lines occasionally attach to a neighbouring character or go missing.
 - Tables larger than the screen are scaled down to fit, so their text gets smaller.
 - When vertical text is turned horizontal, Latin letters, kanbun reading marks and notes set as two small lines within one line may stay rotated by 90 degrees.
 - It has been tested only on macOS (Apple Silicon), not on Windows or Linux. On systems other than macOS, it therefore analyzes the first page on both the GPU and the CPU, and uses the CPU if the results differ or the GPU is slower.
 
 ## Accuracy
 
-I converted 14 documents that had not been used in development up to that point, and checked the first 8 pages of each output by eye. Ten could be read without trouble. Four had places where characters were split or the layout was broken, but the content was still readable.
-
-I also turned 9 PDFs that contain their characters as text into images, converted them, and compared the 1,633 new line breaks with the original text. These 9 documents were used in development and have no scanning noise, so real scanned PDFs may have more errors.
+I took 202 pages from 71 documents that had not been used in development, turned each page into an image, and converted them. I then compared the results with the text stored in the PDFs. The documents are in Chinese, Japanese, Korean and English, and contain 5,061 new line breaks. Documents whose text was missing or corrupt were left out.
 
 | Error | Count |
 |---|---|
-| One character split across two lines | 8 (0.49%) |
-| A full stop or closing bracket at the start of a line, or an opening bracket at the end of one | 10 (0.61%) |
+| A character split across two lines | 5 (0.10%) |
+| A full stop or closing bracket at the start of a line, or an opening bracket at the end | 28 (0.55%) |
+| A Latin word broken without a hyphen | 31 (0.61%) |
+
+Most of these documents have no scanning noise, so real scans may contain more errors. Scanned PDFs have no text to compare with, so I converted one page from each of more than 100 scanned books and checked them by eye while fixing problems.
 
 Converting a 350-page scanned PDF took about 6.5 minutes on an Apple M2 Mac, using the GPU.
 

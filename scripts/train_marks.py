@@ -43,7 +43,7 @@ def one(a):
             r=rnd.random()
             if r<.30:
                 k=rnd.choice([1,1,2,2,3,3,3,4,5,6]);c=rnd.choice(M.SETS[k]);
-                if v and c in '([{)]}<>“”‘’!?！？,.;:«»–；：':continue
+                if v and c in '<>“”‘’!?,.;:«»–':continue
                 if k==5 and pool is KO:continue
                 seq.append(c)
             elif r<.34 and pool is not KO:seq+=list(rnd.choice(['（『','「『','』（','」（「','』」','』）','」）','」、「','』、『','）。','」。','」（『','』）、','）、','二、','三〇','二一','一二','十二','二十二','一一']))
@@ -53,12 +53,12 @@ def one(a):
             else:seq.append(rnd.choice(pool))
         H=int(em*2);W=int(em*1.9*len(seq));im=Image.new('L',(W,H),0);d=ImageDraw.Draw(im);x=em;track=rnd.choice([0,0,.03,.08,.15])*em
         asc=F.getbbox('国' if sc else '國' if tc else '가')
-        cy=(asc[1]+asc[3])/2;y0=H/2-cy;can=np.zeros((H,W),np.uint8);last=0;cells=[];sq=rnd.random()<.5
+        cy=(asc[1]+asc[3])/2;y0=H/2-cy;can=np.zeros((H,W),np.uint8);last=0;cells=[];sq=rnd.random()<.5;lie=ja and not tw and rnd.random()<.5     # 일본어 세로쓰기는 쌍점을 눕힌다
         for c in seq:
             m=F.getmask(c)
             if m.getbbox() is None or bytes(m)==miss:continue
             k=M.klass(c);adv=F.getlength(c)
-            if v and k in(0,3,4,5):
+            if v and k in(0,3,4,5) and not (c in '：；' and lie):
                 t=Image.new('L',(em*2,em*2),0);dx=dy=0
                 if c in '、。，．' and not tw:dx,dy=.6*em,-.6*em
                 elif k==5 and c not in 'ゝゞヽヾ':dx,dy=.11*em,-.11*em
@@ -101,13 +101,17 @@ def one(a):
                 X.append(M.feature(band,ref,e,at[i][0],at[j-1][1],gl,gr));Y.append(k)
     return np.array(X,np.uint8),np.array(Y,np.int8)
 if __name__=='__main__':
+    REAL=next((a for a in sys.argv[1:] if a.endswith('.npz')),None);OUT=Path(os.environ.get('OUT',R/'src/cjkpdfopt'));ARG=[a for a in sys.argv[1:] if a in('v','h')]
     F=fonts();print(len(F),'글꼴',flush=True);K=sorted(F);random.Random(1).shuffle(K);te=set(K[:len(K)//8]);out={}
-    for v in([False,True] if len(sys.argv)<2 else [sys.argv[1]=='v']):
+    for v in([False,True] if not ARG else [ARG[0]=='v']):
         ks=[k for k in K if not v or F[k][4] or F[k][2]]
         with ProcessPoolExecutor(2) as p:D=list(p.map(one,[(F[k],v,s*1000+j,1300) for s in (0,) for j,k in enumerate(ks)]))
         T=[k in te for k in ks]
         X=np.concatenate([d[0] for d,t in zip(D,T) if not t]);Y=np.concatenate([d[1] for d,t in zip(D,T) if not t])
         P=np.concatenate([d[0] for d,t in zip(D,T) if t]);Q=np.concatenate([d[1] for d,t in zip(D,T) if t]);del D
+        if REAL:                                                # 글자 정보가 있는 문서에서 모은 표본. 문서 다섯에 하나는 시험에만 쓴다
+            z=np.load(REAL);m=z['V']==v;rx,ry,rd=z['X'][m],z['Y'][m],z['D'][m];t=rd%5==0;print('실제 표본',(~t).sum(),t.sum(),flush=True)
+            RP,RQ=rx[t],ry[t].astype(np.int64);k=max(1,min(4,round(.5*len(Y)/max(1,(~t).sum()))));X=np.concatenate([X]+[rx[~t]]*k);Y=np.concatenate([Y]+[ry[~t]]*k)
         import torch,torch.nn as nn;torch.manual_seed(0);torch.set_num_threads(3);dev='mps' if torch.backends.mps.is_available() else 'cpu'
         c=lambda a,b,s=1:nn.Sequential(nn.Conv2d(a,b,3,s,1,bias=False),nn.BatchNorm2d(b),nn.ReLU())
         n=nn.Sequential(c(2,20,2),c(20,40),c(40,56,2),c(56,64),nn.Flatten(),nn.Dropout(.2),nn.Linear(64*7*12,96),nn.ReLU(),nn.Linear(96,9)).to(dev)
@@ -117,10 +121,15 @@ if __name__=='__main__':
             for i in range(0,len(Y)-B+1,B):
                 j=o[i:i+B];l=nn.functional.cross_entropy(n(torch.from_numpy(M.unpack(X[j])).to(dev)),torch.from_numpy(y[j]).to(dev),label_smoothing=.03);opt.zero_grad();l.backward();opt.step();sch.step()
             print('   ',e,round(l.item(),3),flush=True)
-        n=n.eval().cpu();z=[]
-        with torch.no_grad():
-            for i in range(0,len(Q),4096):z.append(n(torch.from_numpy(M.unpack(P[i:i+4096]))).argmax(1).numpy())
-        z=np.concatenate(z);print('세로' if v else '가로',len(Y),dev,'안 본 글꼴 정확도',round((z==Q).mean(),4))
-        print('  ',' '.join(f'{M.NAMES[c]} {(z[Q==c]==c).mean():.3f}/{(Q[z==c]==c).mean():.3f}' for c in range(9)),flush=True)
-        f=R/f'src/cjkpdfopt/marks_{"v" if v else "h"}.onnx'
+        n=n.eval().cpu()
+        def test(net,P,Q,name):
+            z=np.concatenate([net(M.unpack(P[i:i+4096])).argmax(1) for i in range(0,len(Q),4096)]);print('세로' if v else '가로',name,len(Q),'정확도',round((z==Q).mean(),4))
+            print('  ',' '.join(f'{M.NAMES[c]} {(z[Q==c]==c).mean():.3f}/{(Q[z==c]==c).mean():.3f}' for c in range(9) if (Q==c).any() and (z==c).any()),flush=True)
+        def new(x):
+            with torch.no_grad():return n(torch.from_numpy(x)).numpy()
+        old=lambda x:M._net(v).run(None,{'x':x})[0]
+        for net,w in((old,'지금 모형'),(new,'새 모형')):
+            test(net,P,Q,w+', 안 본 글꼴')
+            if REAL and len(RQ):test(net,RP,RQ,w+', 안 본 문서')
+        f=OUT/f'marks_{"v" if v else "h"}.onnx'
         torch.onnx.export(n,torch.zeros(2,2,M.CH,M.CW),str(f),input_names=['x'],output_names=['y'],dynamic_axes={'x':{0:'n'},'y':{0:'n'}},dynamo=False)

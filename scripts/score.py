@@ -94,7 +94,7 @@ def job(a):
     except Exception:return mode,k,traceback.format_exc()[-500:]
 if __name__=='__main__':
     mode,split,*only=sys.argv[1:]
-    F=[f for f in sorted((R/'corpus'/split).glob('*.pdf')) if not only or f.stem in only]
+    F=[f for f in sorted((R/'corpus'/split).glob('[!.]*.pdf')) if not only or f.stem in only]
     with ProcessPoolExecutor(3) as p:
         T_=Counter()
         if '-v' in sys.argv: pass

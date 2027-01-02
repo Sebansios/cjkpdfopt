@@ -2,6 +2,28 @@
 
 Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may change options or output.
 
+## 0.4.0 - 2027-01-02
+
+### Added
+- Side lines (single, double, dotted, dashed, wavy and zigzag, on either side of the text), emphasis dots and ruby stay with the characters they belong to when lines are broken again, and lines stay joined across characters.
+- Punctuation centred in its square, as in Taiwan and Hong Kong, is recognised and keeps its place. The space after punctuation is measured in each document instead of using fixed values.
+- Notes set as two small lines within one line are not broken in the middle.
+- `scripts/evaluate.py` scores conversions against the text in the PDF, and `scripts/make_cases.py` makes test pages for side lines, dots, ruby, bopomofo and other typographic elements.
+
+### Changed
+- The punctuation classifier was retrained. Colons and semicolons in vertical text, centred punctuation and curly quotes are recognised more often.
+- Scans with very small type are read at up to twice their resolution.
+
+### Fixed
+- Lists, examples, verse and tables of contents made of short lines keep their line breaks. In dictionaries and indexes, each entry starts on a new line.
+- Paragraphs whose lines were detected as separate regions are put back together.
+- A chapter number standing alone at the start of a vertical page is no longer dropped as a page number.
+- A closing quotation mark or parenthesis followed by a comma no longer starts a line.
+- The space between two Latin words is kept when the source broke the line there.
+- Closely spaced characters that overlap are cut between their strokes.
+- Paragraphs containing words stacked in two columns, such as Khitan small script, are no longer enlarged.
+- Pages stored as rotated images are read at the right resolution.
+
 ## 0.3.0 - 2027-01-01
 
 ### Added

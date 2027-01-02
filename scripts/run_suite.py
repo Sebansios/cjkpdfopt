@@ -22,6 +22,6 @@ def one(a):
     except Exception: return k,traceback.format_exc()[-700:]
 if __name__=='__main__':
     split=sys.argv[1];only=sys.argv[2:]
-    F=[f for f in sorted((R/'corpus'/split).glob('*.pdf')) if not only or f.stem in only]
+    F=[f for f in sorted((R/'corpus'/split).glob('[!.]*.pdf')) if not only or f.stem in only]
     with ProcessPoolExecutor(3) as p:
         for r in p.map(one,[(split,f) for f in F]): print(*r,flush=True)

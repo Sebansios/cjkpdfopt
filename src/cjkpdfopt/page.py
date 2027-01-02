@@ -36,6 +36,7 @@ def flatten(raw):
     bg = cv2.resize(bg, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.float32)
     bg = np.maximum(bg, 90)
     out = raw.astype(np.float32) / bg * 255
+    flatten.soft = np.clip(out, 0, 255).astype(np.uint8)          # 흐린 획을 찾을 때 쓰는, 옅은 데를 자르지 않은 그림
     out = np.where(out > 225, 255, out * (255 / 225))
     return np.clip(out, 0, 255).astype(np.uint8)
 
@@ -66,6 +67,41 @@ def binarize(gray):
         binarize.faint = int(s2[near, 4].sum()); return base | dn[l2]
     return keep[lab]
 binarize.faint = 0
+
+def deepen(gray, ink):
+    """쪽 전체가 옅게 찍힌 스캔은 획을 보통의 진하기로 당긴다. 그대로 두면 작은 고리와 구두점부터 빠진다."""
+    if ink.sum() < 500: return gray
+    k = 185 / max(1.0, 255 - float(np.percentile(gray[ink], 20)))
+    return gray if k < 1.15 else np.clip(255 - (255 - gray.astype(np.float32)) * min(k, 2.2), 0, 255).astype(np.uint8)
+
+def hairlines(soft, gray, ink):
+    """진한 획에서 이어지는 아주 흐린 가는 획을 살린다. 대비를 세게 올린 스캔에서는 가로획이 종이만큼 옅어져 目이 세로획 둘로 보이곤 한다.
+    둘레보다 어두운 가는 줄만 보고, 빈 종이의 얼룩이나 뒷면 글자보다 뚜렷할 때만 쓴다."""
+    st = cv2.connectedComponentsWithStats(ink.astype(np.uint8), connectivity=8)[2][1:]; m = np.maximum(st[:, 2], st[:, 3]); m = m[(m > 8) & (m < 400)]
+    if len(m) < 20: return gray, ink
+    em = float(np.percentile(m, 70)); k = max(5, int(.22 * em) | 1)
+    bh = cv2.morphologyEx(soft, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8)); bh = cv2.subtract(bh, soft)
+    d = cv2.distanceTransform((~ink).astype(np.uint8), cv2.DIST_L2, 3); far = bh[d > .8 * em]
+    halo = cv2.dilate(ink.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0; ring = bh[(d < .5 * em) & ~halo]
+    t = max(9.0, 1.6 * float(np.percentile(far, 99.5)) if len(far) > 2000 else 24.0, 1.5 * float(np.percentile(ring, 95)))      # 글자 둘레에 번진 압축 잡티보다 뚜렷해야 한다
+    w = bh > t
+    n, lab, st, _ = cv2.connectedComponentsWithStats((w & ~halo).astype(np.uint8), connectivity=8)
+    if n < 2: return gray, ink
+    rim = cv2.dilate(halo.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0; touch = np.bincount(lab[rim], minlength=n) > 0
+    long_ = np.maximum(st[:, 2], st[:, 3]); deep = np.bincount(lab.ravel(), bh.ravel(), n) / np.maximum(1, st[:, 4])
+    ok = touch & (long_ >= np.where(deep > 1.8 * t, .1, .2) * em) & (long_ < 1.3 * em) & (st[:, 4] < .15 * em * long_); ok[0] = False
+    # 잡티는 모양이 너덜너덜하다. 곧고 속이 찬 가는 줄만 획으로 본다
+    yy, xx = np.nonzero(ok[lab]); q = lab[yy, xx]; c = np.maximum(1, np.bincount(q, minlength=n)); mx, my = np.bincount(q, xx, n) / c, np.bincount(q, yy, n) / c
+    dx, dy = xx - mx[q], yy - my[q]; a, b, e = np.bincount(q, dx * dx, n) / c, np.bincount(q, dy * dy, n) / c, np.bincount(q, dx * dy, n) / c
+    r = np.sqrt((a - b) ** 2 / 4 + e * e); major, minor = np.sqrt(12 * ((a + b) / 2 + r) + 1), np.sqrt(12 * np.maximum(0, (a + b) / 2 - r) + 1)
+    bar = (major > 2 * minor) & (st[:, 4] > .7 * major * minor); rag = deep[ok & ~bar]; ok &= bar
+    if len(rag) > 20 and len(rag) > ok.sum(): ok &= deep > 1.5 * np.percentile(rag, 75)      # 잡티가 많은 쪽에서는 잡티보다 훨씬 뚜렷한 것만 살린다
+    add = ok[lab]
+    if not add.any(): return gray, ink
+    add = (cv2.dilate(add.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0) & w & ~ink
+    D = 255 - float(np.median(gray[ink])); f = float(np.clip(.85 * D / max(1.0, np.median(bh[add])), 1, 6))      # 둘레의 획보다 진해지지 않게 한다
+    gray = gray.copy(); gray[add] = np.minimum(gray[add], 255 - np.clip(bh[add] * f, 0, D)).astype(np.uint8)
+    return gray, ink | add
 
 def _skew(ink):
     h, w = ink.shape
@@ -117,24 +153,44 @@ def _gutter(raw):
     for a, b in zip(e[::2], e[1::2]):
         if .004 * W < b - a < .08 * W and d[a:b].max() > .8: raw[:, max(0, a - k):b + k] = f
 
+def unrotate(p):
+    """쪽의 회전을 없앤다. 재단 상자가 있는 쪽에서 그냥 없애면 상자가 어긋나 글이 잘리므로 상자도 함께 돌린다."""
+    r = p.rotation
+    if not r: return
+    m, c = p.mediabox, p.cropbox; x0, y0, x1, y1 = c.x0 - m.x0, c.y0 - m.y0, c.x1 - m.x0, c.y1 - m.y0; W, H = m.width, m.height
+    if c == m: p.remove_rotation(); return
+    p.set_cropbox(m); p.remove_rotation(); n = p.mediabox
+    q = {90: (H - y1, x0, H - y0, x1), 180: (W - x1, H - y1, W - x0, H - y0), 270: (y0, W - x1, y1, W - x0)}[r]
+    p.set_cropbox((pymupdf.Rect(q) + (n.x0, n.y0, n.x0, n.y0)) & n)
+
 def load(doc, i) -> Page:
     p = doc[i]
-    p.remove_rotation() if p.rotation else None
+    unrotate(p)
     dig = _is_digital(p)
     z = min(DPI / 72, 4200 / max(p.rect.width, p.rect.height))
     if not dig:                                  # 스캔은 원래 해상도보다 크게 뜨지 않는다
         info = p.get_image_info()
         if info:
             b = max(info, key=lambda i: abs(pymupdf.Rect(i['bbox'])))
-            bw = pymupdf.Rect(b['bbox']).width
-            if bw > .5 * p.rect.width:
-                z = min(max(b['width'] / bw, 1800 / max(p.rect.width, p.rect.height)), 4200 / max(p.rect.width, p.rect.height))
+            bb = pymupdf.Rect(b['bbox']); bw = bb.width
+            if bw > .5 * p.rect.width and bb.height > 0:
+                # 이미지가 눕혀 놓였을 수 있어 넓이로 잰다
+                z = min(max((b['width'] * b['height'] / (bw * bb.height)) ** .5, 1800 / max(p.rect.width, p.rect.height)), 4200 / max(p.rect.width, p.rect.height))
     px = p.get_pixmap(matrix=pymupdf.Matrix(z, z), alpha=False, colorspace=pymupdf.csRGB)
     rgb = np.frombuffer(px.samples, np.uint8).reshape(px.h, px.stride)[:, :px.w * 3].reshape(px.h, px.w, 3).copy()
     raw = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     if not dig: _gutter(raw)
     gray = raw.copy() if dig else flatten(raw)
     binarize.faint = 0; ink = binarize(gray)
+    if not dig:                                  # 글자가 작게 찍힌 쪽은 늘려서 본다. 몇 픽셀짜리 마침표와 쉼표는 그대로는 잡티와 가려지지 않는다
+        m = cv2.connectedComponentsWithStats(ink.astype(np.uint8), connectivity=8)[2][1:, 2:4].max(1); m = m[(m > 5) & (m < 400)]
+        f = min(2.0, 30 / float(np.percentile(m, 75)), 4200 / max(raw.shape)) if len(m) > 40 else 1
+        if f > 1.2:
+            rgb = cv2.resize(rgb, None, fx=f, fy=f, interpolation=cv2.INTER_CUBIC); raw = cv2.resize(raw, rgb.shape[1::-1], interpolation=cv2.INTER_CUBIC)
+            gray = flatten(raw); binarize.faint = 0; ink = binarize(gray)
+        g = deepen(gray, ink)
+        if g is not gray: gray = g; binarize.faint = 0; ink = binarize(gray)
+        gray, ink = hairlines(flatten.soft, gray, ink)
     if not dig:                                  # 누운 쪽을 바로 세운다
         from . import orient
         st = cv2.connectedComponentsWithStats(ink.astype(np.uint8), connectivity=8)[2][1:]; m = np.maximum(st[:, 2], st[:, 3]); q = (m > 8) & (m < 400)

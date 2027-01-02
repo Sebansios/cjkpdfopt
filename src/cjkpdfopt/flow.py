@@ -24,11 +24,12 @@ class Glyph:
     src: tuple = ()               # (쪽, 글틀 상자, 세로 여부)
     text: str = ''
     hide: bool = False            # 줄 안에 남으면 지우는 줄 끝 붙임표
+    rail: bool = False            # 원본에서 앞 칸과 옆줄이 이어져 있는가
 
 @dataclass
 class Para:
     glyphs: list; em: float; align: str = 'justify'
-    first: float = 0.0; left: float = 0.0; before: float = 0.0; role: str = 'body'
+    first: float = 0.0; left: float = 0.0; before: float = 0.0; role: str = 'body'; even: bool = False
 
 @dataclass
 class Pic:
@@ -72,6 +73,10 @@ def place_line(p, i, k, w, last, width, canvas_h=None):
     elif not last or extra < 0:
         sp = [q for q in range(i + 1, k) if g[q].space]; ga = [q for q in range(i + 1, k) if g[q].brk]
         if extra < 0: addall = extra / max(1, k - i - 1)
+        elif p.even and ga:                                   # 중국어와 일본어는 로마자 낱말의 앞뒤를 조금 벌리고, 나머지는 글자 사이에 고르게 나눈다
+            addsp = min(.2 * p.em, extra / len(sp)) if sp else 0.0; per = (extra - addsp * len(sp)) / len(ga)
+            addall = None if per <= .3 * p.em else 0.0
+            if addall is not None and sp: addsp = min(.9 * p.em, extra / len(sp))
         elif sp and extra / len(sp) <= .6 * p.em: addsp = extra / len(sp)
         elif ga and extra / len(ga) <= .2 * p.em: addall = None; per = extra / len(ga)
         elif sp: addsp = min(.9 * p.em, extra / len(sp))
@@ -146,10 +151,28 @@ class Composer:
             top_u = max(up, .5 * p.em) if self.fresh else u
             if self.y + top_u + max(down, .5 * p.em) > self.bot + 1 and not self.fresh: self.newpage(); top_u = max(up, .5 * p.em)
             cy = self.y + top_u
+            pre = None
             for g, x in zip(gs, place_line(p, i, k, w, last, width)):
                 if g.hide and g is not gs[-1]: continue
+                if g.rail and pre: self._rail(pre[0], m + pre[1], g, m + x, cy, p.em)
+                pre = (g, x)
                 self._paste(g.img, m + x - g.off, cy - g.up); self.placed.append((g, m + x, cy, n))
             self.y = cy + d; self.fresh = False
+    def _rail(self, a, xa, b, xb, cy, em):
+        """글자 사이가 벌어져 끊긴 옆줄을 잇는다."""
+        x0, x1 = int(round(xa - a.off)) + a.img.shape[1], int(round(xb - b.off))
+        if not 0 < x1 - x0 < em: return
+        def ends(g, left):
+            z = (g.img[:, :3] if left else g.img[:, -3:]).min(1) < 150; k = max(2, int(.25 * em)); body = g.img[:, :k] if left else g.img[:, -k:]; e = np.flatnonzero(np.diff(np.r_[0, z.astype(np.int8), 0])); out = []
+            for p, q in zip(e[::2], e[1::2]):
+                mid = (p + q) / 2 - g.up
+                if q - p < .16 * em and abs(mid) > .42 * em and (body[max(0, p - 1):q + 1].min(0) < 170).mean() > .85: out.append((p - g.up, q - g.up, int(body[p:q].min())))
+            return out
+        for p, q, u in ends(a, False):
+            for s, t, v in ends(b, True):
+                if s < q + 2 and p < t + 2:
+                    y0, y1 = int(round(cy + (p + s) / 2)), int(round(cy + (q + t) / 2)); y1 = max(y1, y0 + 1)
+                    if 0 <= y0 < y1 <= self.H: z = self.cur[y0:y1, max(0, x0 - 1):x1 + 1]; np.minimum(z, np.uint8(max(u, v)), out=z)
     def _paste(self, im, x, y):
         x, y = int(round(x)), int(round(y)); h, w = im.shape
         a, b = max(0, y), min(self.H, y + h); c, d = max(0, x), min(self.W, x + w)

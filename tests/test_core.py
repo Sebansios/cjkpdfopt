@@ -3,7 +3,7 @@ import os, sys
 from pathlib import Path
 import numpy as np, pymupdf, pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from cjkpdfopt import cli, page as P, text as T, flow as F, build, layout
+from cjkpdfopt import cli, page as P, text as T, flow as F, build, layout, marks as M
 
 GOTHIC = '/System/Library/Fonts/AppleSDGothicNeo.ttc'          # 내장 korea 글꼴은 빈칸이 한 칸 폭이라 표처럼 보인다
 KO = '한국어 문장은 줄이 바뀌어도 낱말의 모양과 띄어쓰기가 남아 있어야 읽을 수 있다. '
@@ -228,3 +228,156 @@ def test_batch_goes_on_after_a_broken_file(tmp_path, monkeypatch, capsys):
     assert e.value.code == 1 and sorted(p.name for p in out.iterdir()) == ['1.reflow.pdf', '3.reflow.pdf']
     t = capsys.readouterr().out; assert 'converted 2 of 3 files' in t and str(b) in t
     cli.main([str(a), str(c), '-l', 'ko', '--jobs', '1']); assert 'converted 2 of 2 files' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('turn', [90, 180, 270])
+def test_unrotate_keeps_the_crop_box(turn):
+    d = pymupdf.open(); p = d.new_page(width=300, height=420)
+    p.draw_rect((40, 50, 90, 70), fill=(0, 0, 0)); p.draw_rect((200, 330, 220, 390), fill=(0, 0, 0))
+    p.set_cropbox((30, 20, 260, 405)); p.set_rotation(turn)
+    g = lambda: (lambda x: np.frombuffer(x.samples, np.uint8).reshape(x.h, x.stride)[:, :x.w].astype(int))(d[0].get_pixmap(colorspace='gray'))
+    a = g(); P.unrotate(d[0]); b = g()
+    assert d[0].rotation == 0 and a.shape == b.shape and abs(a - b).mean() < 1
+
+def _ruled(gap, mark, n=5, e=40):
+    """네모 글자로 된 글줄 n개와, 줄 아래 mark만큼 떨어져 그은 선. 글줄 사이는 gap."""
+    ink = np.zeros((20 + n * (e + gap) + 20, 700), bool)
+    for i in range(n):
+        y = 20 + i * (e + gap)
+        for x in range(20, 660, 44): ink[y:y + e, x:x + 38] = True
+        if mark is not None: ink[y + e + mark:y + e + mark + 3, 20:150] = True
+    return ink
+
+def test_line_marks_follow_the_side_the_others_are_on():
+    L, em = T.find_lines(_ruled(30, 14))                            # 마지막 줄 아래의 선은 누구의 것인지 분명하다
+    assert len(L) == 5 and all(l.y1 > l.b1 + 14 for l in L) and all(abs(l.y0 - l.b0) < 16 for l in L[1:])
+
+def test_spaced_marks_are_not_a_line_of_their_own():
+    ink = _ruled(34, None)
+    for i in range(4):
+        for x in range(30, 400, 44): ink[20 + i * 74 + 48:20 + i * 74 + 65, x:x + 17] = True
+    assert len(T.find_lines(ink)[0]) == 5
+
+def _block(ink, side=1, vertical=False):
+    import types
+    L, em = T.find_lines(ink)
+    for l in L:
+        l.cells = [T.Cell(float(a), float(b), 0, 0) for a, b in T.runs(ink[int(l.b0):int(l.b1)].any(0))]
+        for c, d in zip(l.cells, l.cells[1:]): c.cut1 = d.cut0 = (c.x1 + d.x0) / 2
+        l.cells[-1].cut1 = ink.shape[1]
+    return types.SimpleNamespace(lines=L, em=em, side=side, vertical=vertical)
+
+def test_an_underline_cut_by_the_line_boundary_stays_whole():
+    ink = _ruled(30, 14); b = _block(ink); b.lines[0].y1 = b.lines[1].y0 = 20 + 40 + 15             # 경계가 선의 가운데를 지난다
+    moves, gone = build.ruby_moves(ink, b)
+    assert {q for q, _ in moves} == {0} and gone[74:77, 20:149].all() and not gone[20 + 70:].any()
+
+def test_side_of_lines_is_read_from_the_page():
+    import cv2
+    for mark, want in ((6, 1), (22, -1)):
+        ink = _ruled(30, mark); ink[:18] = False; n, lab, st, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8)); own = np.zeros(n, int); own[0] = -9
+        if want < 0: ink = ink[:-45]; n, lab, st, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8)); own = np.zeros(n, int); own[0] = -9
+        assert build._side(st, own, [0], 40., 0) == want
+
+def test_bent_line_is_followed():
+    ink = np.zeros((90, 1000), bool)
+    for i, x in enumerate(range(20, 960, 44)): y = 20 + int(14 * max(0, 1 - i / 7) ** 2); ink[y:y + 38, x:x + 36] = ink[y:y + 38, x:x + 36] | True; ink[y + 8:y + 30, x + 8:x + 28] = False
+    L, em = T.find_lines(ink); l = L[0]; T.segment(l, ink, None, 'ja')
+    y = [l.ref[0] * (c.x0 + c.x1) / 2 + l.ref[1] + c.bend - (20 + 14 * max(0, 1 - i / 7) ** 2 + 19) for i, c in enumerate(l.cells)]
+    assert len(l.cells) == 22 and max(map(abs, y)) < 3 and any(c.bend for c in l.cells)
+
+def test_two_row_note_is_not_broken():
+    ink = np.zeros((60, 700), bool)
+    for x in [*range(20, 190, 44), *range(300, 660, 44)]: ink[10:48, x:x + 36] = True
+    for x in range(200, 280, 22): ink[10:27, x:x + 17] = ink[31:48, x:x + 17] = True
+    l = T.find_lines(ink)[0][0]; T.segment(l, ink, None, 'zh'); q = [c for c in l.cells if 205 < c.x0 < 285]
+    assert q and not any(c.brk for c in q)
+
+def test_english_scan_converts(tmp_path):
+    w, info, out, st = cli.convert(pdf(tmp_path, 'The quick brown fox jumps over the lazy dog while the river runs on. ', 'helv', raster=True), 'en')
+    assert out and st['px_lost'] == 0
+
+def _scan(tmp_path, w, h, size, turn=False):
+    """네모 글자가 찍힌 스캔 이미지 한 장을 148x210mm 쪽에 넣은 PDF. turn이면 이미지를 눕혀 담고 쪽에서 세운다."""
+    import cv2
+    g = np.full((h, w), 255, np.uint8)
+    for y in range(h // 10, h * 9 // 10, int(size * 1.8)):
+        for x in range(w // 10, w * 9 // 10, int(size * 1.1)):
+            g[y:y + size, x:x + size] = 0; a = max(2, size // 5); g[y + a:y + size - a, x + a:x + size - a] = 255; g[y + size // 2, x:x + size] = 0
+    d = pymupdf.open(); p = d.new_page(width=420, height=595)
+    f = tmp_path / f'{w}{turn}.png'; cv2.imwrite(str(f), np.rot90(g, 1) if turn else g)
+    p.insert_image(p.rect, filename=str(f), rotate=270 if turn else 0, keep_proportion=False)
+    return d
+
+def test_resolution_of_an_image_lying_on_its_side(tmp_path):
+    a, b = (P.load(_scan(tmp_path, 1700, 2400, 40, t), 0).raw.shape for t in (False, True))
+    assert max(abs(x - y) for x, y in zip(a, b)) < 20
+
+def test_small_type_is_enlarged(tmp_path):
+    a, b = P.load(_scan(tmp_path, 1280, 1800, 16), 0), P.load(_scan(tmp_path, 1280, 1800, 40), 0)
+    assert max(a.raw.shape) > 1.5 * max(b.raw.shape) and a.raw.shape == a.ink.shape == a.rgb.shape[:2]
+
+def test_two_ordinary_letters_are_not_a_tall_one():
+    ink = np.zeros((120, 700), bool)
+    for y in (10, 62):
+        for x in range(20, 660, 44): ink[y:y + 40, x:x + 38] = True
+    L, em = T.find_lines(ink); assert len(L) == 2 and not T.tall_heads(L, ink, em)
+
+def test_split_colon_is_joined_but_not_an_ellipsis():
+    import types
+    def line(xs):
+        g = np.full((40, 400), 255, np.uint8)
+        for x in xs: g[17:23, x:x + 6] = 0
+        return types.SimpleNamespace(em=40., b0=0., b1=40., cells=[T.Cell(float(x), x + 6., x - 4., x + 10., kind=M.DOT) for x in xs]), g
+    l, g = line([100, 116]); build.rejoin(l, g); assert len(l.cells) == 1 and l.cells[0].kind == M.STOP and l.cells[0].x1 == 122
+    l, g = line([100, 113, 126]); build.rejoin(l, g); assert len(l.cells) == 3
+
+def _works(*boxes, atomic=()):
+    """가로 줄만 있는 가짜 쪽. 상자마다 (x0, y0, [줄 길이…])이고 글자 크기는 40, 줄 사이는 60."""
+    import types
+    B = [layout.Block('text', 'body', 1, (x, y, x + max(w), y + 60 * len(w))) for x, y, w in boxes] + [layout.Block('image', 'atomic', 1, b) for b in atomic]
+    for b, (x, y, w) in zip(B, boxes): b.em = 40.; b.vertical = False; b.crop = b.box; b.lines = [types.SimpleNamespace(x0=0., x1=float(v)) for v in w]
+    for b in B[len(boxes):]: b.vertical = False; b.crop = b.box; b.lines = []; b.em = 40.
+    return types.SimpleNamespace(blocks=B, shape=(2000, 1400), em=40.)
+
+def test_short_lines_are_not_joined():
+    full = (100, 100, [1000] * 5); short = (140, 420, [80, 80, 80])
+    narrow = lambda w: build._narrow(w, build._columns(w, False)[1])
+    assert narrow(_works(full, short)) == {1}
+    assert narrow(_works(full, (140, 420, [900, 900, 500]))) == set()                       # 조금 들여 쓴 인용문
+    assert narrow(_works(full, (100, 420, [500, 500, 500, 300]), atomic=[(640, 420, 1100, 660)])) == set()      # 그림 옆으로 흘린 글
+
+def test_dictionary_entries_start_new_lines():
+    hang = [(100, 100 + 140 * i, [800, 300]) for i in range(3)]; w = _works(*hang, (100, 600, [700, 760, 790, 720]))
+    for b in w.blocks[:3]: b.lines[1].x0 = 32.
+    find = lambda w: build._entries(w, build._columns(w, False)[1])
+    assert find(w) == {3}
+    for b in w.blocks[:3]: b.lines[1].x0 = 0.
+    assert find(w) == set()                                                                    # 들여 쓴 줄이 없는 보통 글
+
+def test_closing_quote_with_comma_never_starts_a_line():
+    import types
+    ink = np.zeros((40, 40), bool); ink[4:12, 2:5] = ink[4:12, 7:10] = True; ink[28:38, 18:22] = True
+    line = types.SimpleNamespace(em=40., ref=(0., 20.), b0=0.); cell = types.SimpleNamespace(x0=0, x1=24)
+    assert T._stop_first(ink, cell, line)
+    assert not T._stop_first(ink[::-1], cell, line)
+
+def test_regions_split_line_by_line_are_gathered():
+    B = [layout.Block('text', 'body', 1, (100, 100 + 60 * i, 1000, 140 + 60 * i)) for i in range(6)]; own = np.repeat(np.arange(6), 3)
+    build._stack(B, own, 40., False)
+    assert set(own) == {0} and B[0].box == (100, 100, 1000, 440) and all(b.role == 'drop' for b in B[1:])
+
+def test_overlapping_letters_are_cut_between_strokes():
+    ink = np.zeros((40, 200), bool)
+    for i in range(4): x = 10 + 36 * i; ink[2:38, x + 2:x + 34] = True; ink[18:21, x:x + 38] = True; ink[4:16, x + 6:x + 30] = ink[24:36, x + 6:x + 30] = False; ink[18:21, x + 34:x + 38] = False; ink[8 + 4 * (i % 2), x + 30:x + 37] = True
+    assert len(T._overlaps(ink, ink.sum(0), [(10, 154)], 36.)) >= 1
+
+def test_dots_under_letters_stay_with_their_own_line():
+    import cv2
+    ink = np.zeros((400, 700), bool)
+    for y in (20, 90, 160, 230):
+        for x in range(20, 660, 44): ink[y:y + 38, x:x + 36] = True
+        ink[y + 45:y + 52, 34:41] = True
+    for want, im in ((1, ink), (-1, ink[::-1])):
+        n, lab, st, _ = cv2.connectedComponentsWithStats(im.astype(np.uint8)); own = np.zeros(n, int); own[0] = -9
+        assert build._dots(st, own, [0], 40., 0) == want
