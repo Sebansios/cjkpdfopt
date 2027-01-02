@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may change options or output.
 
+## 0.4.1 - 2027-01-02
+
+### Fixed
+- When vertical text is converted with `--direction horizontal`, side lines and wavy lines are turned with the text and placed under their characters. They used to stand upright across the characters and widen the line spacing.
+- In the same conversion, Chinese emphasis dots are placed under the characters, and bopomofo tone marks stay with their own character.
+
 ## 0.4.0 - 2027-01-02
 
 ### Added

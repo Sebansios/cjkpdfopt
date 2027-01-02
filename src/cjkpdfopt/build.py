@@ -679,7 +679,26 @@ def _trim(im, thr=225):
     m = im < thr; r, c = np.flatnonzero(m.any(1)), np.flatnonzero(m.any(0))
     return (int(r[0]), int(r[-1]) + 1, int(c[0]), int(c[-1]) + 1) if len(r) else None
 
-def side_marks(big, l, s, em):
+def side_lines(ink, b):
+    """글줄 옆에 그은 줄(곧은 줄, 겹줄, 점줄, 물결줄, 지그재그)을 찾는다. {글줄: [(x0, y0, 잉크 지도)]}와 찾아낸 잉크."""
+    e = b.em; out = {}; gone = np.zeros(ink.shape, bool); m = ink.copy()
+    for l in b.lines: m[int(max(0, l.b0)):int(l.b1) + 1] = False
+    n, lab, st, _ = cv2.connectedComponentsWithStats(cv2.morphologyEx(np.pad(m, 1).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, int(.32 * e) | 1), np.uint8))[1:-1, 1:-1], connectivity=8)
+    for k in range(1, n):
+        x, y, w, h, _ = st[k]
+        if w < .8 * e or h > .34 * e or w < 2.5 * h: continue
+        u = (lab[y:y + h, x:x + w] == k) & m[y:y + h, x:x + w]; cols = u.any(0); rows = u.mean(1)
+        runs_ = (np.diff(np.pad(u, ((1, 0), (0, 0))).astype(np.int8), axis=0) == 1).sum(0)[cols]; thick = u.sum(0)[cols]
+        if cols.mean() < .3 or not (np.median(thick) < (.24 if cols.mean() > .9 else .15) * e and runs_.mean() < 1.25 or (rows[rows > .1] > .8).mean() > .8): continue      # 루비는 글자마다 획이 겹친다
+        D = []
+        for q, l in enumerate(b.lines):
+            far = y - l.b1 if y + h / 2 > (l.b0 + l.b1) / 2 else l.b0 - y - h; over = y + h / 2 > (l.b0 + l.b1) / 2
+            if l.x0 < x + w and l.x1 > x and far < 1.2 * e: D.append((far - (.175 if over else -.175) * e * getattr(b, 'side', 0) * (-1 if b.vertical else 1), q))
+        if not D: continue
+        out.setdefault(min(D)[1], []).append((x, y, u)); gone[y:y + h, x:x + w] |= u
+    return out, gone
+
+def side_marks(big, l, s, em, zh=False):
     """본문 띠 밖의 루비와 곁점을 글자 단위로 나눈다. (가운데 x, 가운데 y, 바로 세운 조각)"""
     out = []
     for a, b in ((l.y0, l.b0), (l.b1, l.y1)):
@@ -687,13 +706,18 @@ def side_marks(big, l, s, em):
         if b - a < .12 * em: continue
         z = big[a:b]; m = z < 200; R = T.runs(m.any(0))
         if not R: continue
-        r = np.flatnonzero(m.any(1)); hh = min(.6 * em, max(.3 * em, r[-1] + 1 - r[0]))
+        r = np.flatnonzero(m.any(1)); hh = min(.6 * em, max(.3 * em, r[-1] + 1 - r[0])); below = zh and b <= l.b0 * s + 1 and r[-1] + 1 - r[0] < .36 * em      # 중국어의 방점은 세로쓰기에서 오른쪽, 가로쓰기에서 아래에 찍는다
+        prev = None
         for i, j in T._groups_dp([(int(p), int(q)) for p, q in R], hh, .95):
             x0, x1 = R[i][0], R[j - 1][1]; t = _trim(z[:, x0:x1])
             if not t: continue
             g = z[max(0, t[0] - 1):t[1] + 1, max(0, x0 - 1):x1 + 1]; cy = a + (t[0] + t[1]) / 2
-            keep = (t[1] - t[0]) < .16 * em and x1 - x0 > .3 * em                     # 곁줄은 그대로 둔다
-            out.append(((x0 + x1) / 2, cy, g if keep else np.rot90(g, -1)))
+            if t[1] - t[0] < max(3, .06 * em) and (t[1] >= len(z) - 1 if b <= l.b0 * s + 1 else t[0] <= 1): continue      # 글자 가장자리의 흐린 화소
+            if below: cy = (l.b0 + l.b1) * s - cy
+            if not below and prev and x0 - prev[1] < .2 * em and x1 - x0 < .25 * em: x_ = prev[0]          # 주음 부호의 성조는 앞 글자의 것이다
+            else: x_ = (x0 + x1) / 2
+            keep = t[1] - t[0] < .16 * em and (x1 - x0 > .3 * em or (t[1] >= len(z) - 1 if b <= l.b0 * s + 1 else t[0] <= 1))                       # 줄 띠 밖으로 조금 나온 글자의 획은 돌리지 않는다
+            prev = (x_, x1); out.append(((x0 + x1) / 2, cy, g if keep else np.rot90(g, -1), x_))
     return out
 
 def ruby_moves(ink, b, above=False):
@@ -759,7 +783,7 @@ def rejoin(l, gray):
     for i in range(len(cs) - 1, 0, -1):
         if near[i] and not near[i - 1] and not near[i + 1]: p, q = cs[i - 1], cs[i]; p.x1 = q.x1; p.cut1 = q.cut1; p.kind = M.STOP; p.brk = False; del cs[i]
 
-def upright(big, l, c, s, em, mid, marks, centred, zh=False):
+def upright(big, l, c, s, em, mid, marks, centred, zh=False, under=()):
     """세로쓰기 글틀의 칸 하나를 가로쓰기 칸으로 바꾼다. 조각, 칸 폭, 왼쪽 여백, 위, 아래를 돌려준다."""
     x0, x1 = int(round(c.cut0 * s)), int(round(c.cut1 * s)); y0, y1 = int(max(0, l.b0 * s - 1)), int(min(big.shape[0], l.b1 * s + 1))
     z = big[y0:y1, max(0, x0):x1]; t = _trim(z)
@@ -779,6 +803,8 @@ def upright(big, l, c, s, em, mid, marks, centred, zh=False):
         elif k == M.DOT: box = .45 * em; cx = 0
         elif k == M.SMALL and cx > .045 * em: cx = 0; cy = .39 * em - uh / 2
         _put(can, u, O2 + cx - uw / 2, O + cy - uh / 2)
+    for im, far in under:                                        # 옆줄은 칸의 폭에 맞춰 글자 아래로 옮긴다
+        im = cv2.resize(im, (max(1, round(box)), im.shape[0]), interpolation=cv2.INTER_AREA if im.shape[1] > box else cv2.INTER_LINEAR); _put(can, im, O2 - im.shape[1] / 2, O + np.clip(far, .6 * em, .75 * em) - im.shape[0] / 2)
     for mx, my, im in marks: _put(can, im, O2 + mx - ink - im.shape[1] / 2, O + my - mid - im.shape[0] / 2)
     t = _trim(can); a, b, p, q = max(0, t[0] - 1), t[1] + 1, max(0, t[2] - 1), t[3] + 1
     return can[a:b, p:q], float(box), float(O2 - box / 2 - p), float(O - a), float(b - O)
@@ -880,6 +906,10 @@ def compose(works, info, dev: Device, lang, sink=None, direction='keep', footnot
                 inkr = _rot(b.ink_z.get(), b.vertical); moves, gone = ruby_moves(inkr, b, lang == 'ja')
                 if moves:
                     K5 = np.ones((5, 5), np.uint8); gray0 = g; g = g.copy(); g[(cv2.dilate(gone.astype(np.uint8), K5) > 0) & ~(cv2.dilate((inkr & ~gone).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)] = 255
+            rails = {}
+            if turn and lang != 'en':
+                rails, gone = side_lines(_rot(b.ink_z.get(), b.vertical), b)
+                if rails: gray0 = g; g = g.copy(); g[cv2.dilate(gone.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0] = 255
             big = cv2.resize(g, (max(1, round(w0 * s)), max(1, round(h0 * s))), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)
             ox = R[i][4]; L, Rr = cols[i][0] - ox, cols[i][1] - ox
             bl, br = min(l.x0 for l in b.lines), max(l.x1 for l in b.lines); e = b.em
@@ -926,7 +956,7 @@ def compose(works, info, dev: Device, lang, sink=None, direction='keep', footnot
                     if first < 0 and left < -first: left = -first
                 gl = []
                 for q, l in enumerate(ls):
-                    a, bb = l.ref; side = side_marks(big, l, s, tem) if turn else []
+                    a, bb = l.ref; side = side_marks(big, l, s, tem, lang == 'zh') if turn else []; rail = rails.get(b.lines.index(l), ())
                     for n, c in enumerate(l.cells):
                         cx0, cx1 = int(round(c.cut0 * s)), int(round(c.cut1 * s)); y0, y1 = int(max(0, l.y0 * s - 1)), int(min(big.shape[0], l.y1 * s + 1))
                         cs = 1.0
@@ -970,7 +1000,13 @@ def compose(works, info, dev: Device, lang, sink=None, direction='keep', footnot
                         if c.space and lang in ('ko', 'en'): gap = float(np.clip(gap, .22 + wide, .42 + wide + (.15 if b.role == 'title' else 0) if lang == 'ko' else .34))
                         sp, br_, so = c.space, c.brk, getattr(c, 'soft', False)
                         if turn and not c.box:
-                            U = upright(big, l, c, s, tem, cy + y0, [z for z in side if c.cut0 * s <= z[0] < c.cut1 * s], centred, lang == 'zh')
+                            under = []
+                            for rx, ry, u in rail:
+                                xa, xb = max(rx, int(c.cut0)), min(rx + u.shape[1], int(np.ceil(c.cut1)))
+                                if min(xb, c.x1) - max(xa, c.x0) < .5 * (c.x1 - c.x0): continue
+                                z = np.where(cv2.dilate(u[:, xa - rx:xb - rx].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0, gray0[ry:ry + u.shape[0], xa:xb], 255).astype(np.uint8)
+                                under.append((cv2.resize(z, (max(1, round(z.shape[1] * s)), max(1, round(z.shape[0] * s))), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC), abs(ry + u.shape[0] / 2 - a * (rx + u.shape[1] / 2) - bb) * s))
+                            U = upright(big, l, c, s, tem, cy + y0, [z[:3] for z in side if c.cut0 * s <= z[3] < c.cut1 * s], centred, lang == 'zh', under)
                             if U is None: stats['empty'] += 1; continue
                             gap = turn_gap(l.cells[n - 1], c, centred) if n else 0
                         if n == 0 and gl:
@@ -993,7 +1029,7 @@ def compose(works, info, dev: Device, lang, sink=None, direction='keep', footnot
                             so = True                    # 좁은 조각 사이는 한 글자가 갈린 자리일 수 있어 끊지 않는다
                             pc = l.cells[n - 1]
                             if c.gap < .3 and min(c.x1 - c.x0, pc.x1 - pc.x0) < .5 * l.em and M.OTHER == c.kind == pc.kind: br_ = False
-                        if turn and not c.box: gl.append(Glyph(U[0], U[1], U[2], U[3], U[4], gap * tem, sp, br_, so, (w.index, i, l, c), c.text)); continue
+                        if turn and not c.box: gl.append(Glyph(U[0], U[1], U[2], U[3], U[4], gap * tem, sp, br_, so, (w.index, i, l, c), c.text)); gl[-1].rail = n == 0 or any(rx < c.cut0 - 1 and rx + u.shape[1] > c.cut0 + 1 for rx, _, u in rail); continue
                         gl.append(Glyph(im[t0:t1, u0:u1], float(xm[-1] - xm[0] + 1), float(xm[0] - u0), float(cy - t0), float(t1 - cy), gap * tem, sp, br_, so,
                                         (w.index, i, l, c), c.text))
                         if inkr is not None and not c.box:     # 옆줄이 앞 칸에서 이어지는가

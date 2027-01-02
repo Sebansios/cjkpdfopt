@@ -67,6 +67,7 @@ def evaluate(f,lang,direction,deco=None):
                     if lang=='ko':
                         sp=any(a[0].isspace() for a in ()) ; 
     for g,s,l,c,b,cy,z,_ in S:
+        if direction=='horizontal' and b.vertical: r['cell_n']+=1; r['tall']+=g.img.shape[0]>2*dev.em      # 눕지 않고 선 옆줄
         if len(s)==1:
             k=M.klass(s); r['kind_n']+=1; r['kind_bad']+=(k==M.OPEN)!=(c.kind==M.OPEN) or (k in NS)!=(c.kind in NS)
             if direction=='horizontal' and b.vertical and s in'：；！—…ー':
@@ -141,7 +142,7 @@ def total(rows):
     for _,c,_ in rows: C.update({k:v for k,v in c.items() if isinstance(v,(int,float))})
     q=lambda a,b:100*C[a]/C[b] if C[b] else float('nan')
     s={'빠진 글자 화소(백만분율)':1e6*C['px_lost']/max(1,C['px_text']),'글자 갈라짐 %':q('miscut','cuts'),'구두점 분류 오류 %':q('kind_bad','kind_n'),'금칙 위반 %':q('kinsoku','breaks'),'글자 안 줄바꿈 %':q('brk_in_char','breaks'),'로마자 낱말 안 줄바꿈 %':q('word_split','breaks'),
-       '이은 자리 구두점 간격 오류 %':q('join_punct_bad','join_punct_n'),'이은 자리 글자 간격 오류 %':q('join_plain_bad','join_plain_n'),'가로 전환 부호 방향 오류 %':q('turn_bad','turn_n'),'세 글자 재현 %':q('tri_hit','tri_n'),'오류로 멈춘 문서':C['error']}
+       '이은 자리 구두점 간격 오류 %':q('join_punct_bad','join_punct_n'),'이은 자리 글자 간격 오류 %':q('join_plain_bad','join_plain_n'),'가로 전환 부호 방향 오류 %':q('turn_bad','turn_n'),'가로 전환에서 글자를 뚫고 선 줄 %':q('tall','cell_n'),'세 글자 재현 %':q('tri_hit','tri_n'),'오류로 멈춘 문서':C['error']}
     for k in('order','attach','astray','gone'):
         v=[x[k] for _,_,x in rows if k in x]
         if v: s[{'order':'글자 순서 %','attach':'꾸밈이 제 글자에 붙음 %','astray':'꾸밈이 딴 글자에 붙음 %','gone':'꾸밈이 사라짐 %'}[k]]=100*float(np.mean(v))

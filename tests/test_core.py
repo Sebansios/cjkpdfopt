@@ -381,3 +381,35 @@ def test_dots_under_letters_stay_with_their_own_line():
     for want, im in ((1, ink), (-1, ink[::-1])):
         n, lab, st, _ = cv2.connectedComponentsWithStats(im.astype(np.uint8)); own = np.zeros(n, int); own[0] = -9
         assert build._dots(st, own, [0], 40., 0) == want
+
+def test_side_lines_are_found_and_ruby_is_not():
+    import types
+    e = 40; ink = np.zeros((120, 600), bool); ink[50:90, 20:580] = True
+    ink[36:38, 20:180] = True                                                                     # 곧은 줄
+    for x in range(220, 380): y = 34 + round(3 * np.sin(x / 5)); ink[y:y + 3, x] = True           # 물결줄
+    for x in range(420, 570, 20):                                                                 # 루비
+        for y in (28, 34, 40): ink[y:y + 2, x:x + 14] = True
+        ink[28:42, x + 6:x + 8] = True
+    l = types.SimpleNamespace(b0=48., b1=92., x0=20, x1=580); b = types.SimpleNamespace(em=e, lines=[l], vertical=True)
+    found, gone = build.side_lines(ink, b)
+    assert len(found[0]) == 2 and gone[36:38, 20:180].all() and not gone[:, 400:].any() and not gone[48:].any()
+
+@pytest.mark.parametrize('wavy', [False, True])
+def test_side_lines_lie_down_in_horizontal_output(tmp_path, wavy):
+    import cv2
+    d = pymupdf.open(); p = d.new_page(width=420, height=595); s = '山川草木花鳥風月春夏秋冬東西南北天地人和'
+    for c in range(10):
+        x = 350 - 26 * c
+        for i in range(32): p.insert_text((x, 70 + 14.5 * i), s[(i + 3 * c) % 20], fontname='japan', fontsize=14)
+        if c % 3 == 0:
+            y0, y1 = 58 + 14.5 * 4, 58 + 14.5 * 12
+            if wavy: p.draw_polyline([(x + 17 + 1.2 * np.sin(y / 1.2), y) for y in np.arange(y0, y1, .3)], width=.6)
+            else: p.draw_line((x + 17, y0), (x + 17, y1), width=.8)
+    x = p.get_pixmap(dpi=300); e = pymupdf.open(); e.new_page(width=420, height=595).insert_image(p.rect, pixmap=x); f = str(tmp_path / 'v.pdf'); e.save(f)
+    works, info, out, st = cli.convert(f, 'ja', direction='horizontal')
+    assert info['vertical'] and st['px_lost'] == 0
+    tall = wide = 0
+    for o in out:
+        st_ = cv2.connectedComponentsWithStats((o.img < 128).astype(np.uint8), connectivity=8)[2][1:]
+        em = np.percentile(st_[:, 3], 95); tall += ((st_[:, 3] > 2 * em) & (st_[:, 2] < .5 * em)).sum(); wide += ((st_[:, 2] > 2 * em) & (st_[:, 3] < .5 * em)).sum()
+    assert tall == 0 and wide >= 3
